@@ -4,10 +4,11 @@ package com.kranthinaremsetti.HearingAssist
 import android.content.pm.PackageManager
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableType
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.ReadableType
+
 class HearingAudioModule(
     private val context: ReactApplicationContext
 ) : ReactContextBaseJavaModule(context) {
@@ -27,6 +28,31 @@ class HearingAudioModule(
     private external fun nativeStart(): Boolean
     private external fun nativeStop()
     private external fun nativeSetEqGains(gains: FloatArray): Boolean
+    private external fun nativeHasError(): Boolean
+    private external fun nativeSetNoiseReductionEnabled(enabled: Boolean)
+    private external fun nativeSetStereoEqGains(
+        leftGains: FloatArray,
+        rightGains: FloatArray
+    ): Boolean
+
+    @ReactMethod
+fun hasAudioError(promise: Promise) {
+    try {
+        promise.resolve(nativeHasError())
+    } catch (e: Exception) {
+        promise.reject("AUDIO_STATUS_ERROR", e.message, e)
+    }
+}
+
+    @ReactMethod
+fun setNoiseReductionEnabled(enabled: Boolean, promise: Promise) {
+    try {
+        nativeSetNoiseReductionEnabled(enabled)
+        promise.resolve("Noise reduction ${if (enabled) "enabled" else "disabled"}")
+    } catch (e: Exception) {
+        promise.reject("NOISE_REDUCTION_ERROR", e.message, e)
+    }
+}
 
     @ReactMethod
     fun start(promise: Promise) {
@@ -47,7 +73,7 @@ class HearingAudioModule(
             } else {
                 promise.reject(
                     "AUDIO_START_FAILED",
-                    "Could not open audio streams."
+                    "Could not open audio streams. Check audio device compatibility."
                 )
             }
         } catch (e: Exception) {
@@ -65,55 +91,89 @@ class HearingAudioModule(
         }
     }
 
+    private fun validateGains(
+        gains: ReadableArray
+    ): FloatArray? {
+        if (gains.size() != EQ_BAND_COUNT) {
+            return null
+        }
+
+        val values = FloatArray(EQ_BAND_COUNT)
+
+        for (i in 0 until EQ_BAND_COUNT) {
+            if (gains.getType(i) != ReadableType.Number) {
+                return null
+            }
+
+            val value = gains.getDouble(i).toFloat()
+
+            if (!value.isFinite() ||
+                value < MIN_GAIN ||
+                value > MAX_GAIN
+            ) {
+                return null
+            }
+
+            values[i] = value
+        }
+
+        return values
+    }
+
     @ReactMethod
     fun setEqGains(gains: ReadableArray, promise: Promise) {
         try {
-            if (gains.size() != EQ_BAND_COUNT) {
+            val values = validateGains(gains)
+
+            if (values == null) {
                 promise.reject(
-                    "INVALID_EQ_BANDS",
-                    "Exactly 7 EQ values are required."
+                    "INVALID_EQ_VALUES",
+                    "Exactly 7 numeric EQ values between -6 and +6 dB are required."
                 )
                 return
             }
 
-            val values = FloatArray(EQ_BAND_COUNT)
-
-            for (i in 0 until EQ_BAND_COUNT) {
-                if (gains.getType(i) != ReadableType.Number) { 
-                    promise.reject(
-                        "INVALID_EQ_VALUE",
-                        "EQ values must be numbers."
-                    )
-                    return
-                }
-
-                val value = gains.getDouble(i).toFloat()
-
-                if (!value.isFinite() ||
-                    value < MIN_GAIN ||
-                    value > MAX_GAIN
-                ) {
-                    promise.reject(
-                        "INVALID_EQ_RANGE",
-                        "EQ gain must be between -6 and +6 dB."
-                    )
-                    return
-                }
-
-                values[i] = value
-            }
-
             if (nativeSetEqGains(values)) {
-                promise.resolve("EQ settings updated")
+                promise.resolve("EQ settings updated for both ears")
             } else {
                 promise.reject(
                     "EQ_UPDATE_FAILED",
                     "Could not update EQ settings."
                 )
             }
-
         } catch (e: Exception) {
             promise.reject("EQ_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setStereoEqGains(
+        leftGains: ReadableArray,
+        rightGains: ReadableArray,
+        promise: Promise
+    ) {
+        try {
+            val leftValues = validateGains(leftGains)
+            val rightValues = validateGains(rightGains)
+
+            if (leftValues == null || rightValues == null) {
+                promise.reject(
+                    "INVALID_STEREO_EQ_VALUES",
+                    "Both ears require exactly 7 numeric EQ values between -6 and +6 dB."
+                )
+                return
+            }
+
+            if (nativeSetStereoEqGains(leftValues, rightValues)) {
+                promise.resolve("Independent left and right EQ settings updated")
+            } else {
+                promise.reject(
+                    "STEREO_EQ_UPDATE_FAILED",
+                    "Could not update independent EQ settings."
+                )
+            }
+        } catch (e: Exception) {
+            promise.reject("STEREO_EQ_ERROR", e.message, e)
         }
     }
 }

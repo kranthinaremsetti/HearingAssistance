@@ -19,43 +19,73 @@ export const EQ_FREQUENCIES = [
 
 export type EqGains = number[];
 
-export const startHearingAudio = async (): Promise<string> => {
-  if (!HearingAudio) {
-    throw new Error('Native HearingAudio module is unavailable.');
-  }
-
-  return await HearingAudio.start();
-};
-
-export const stopHearingAudio = async (): Promise<string> => {
-  if (!HearingAudio) {
-    throw new Error('Native HearingAudio module is unavailable.');
-  }
-
-  return await HearingAudio.stop();
-};
-
-export const setEqGains = async (
-  gains: EqGains,
-): Promise<string> => {
-  if (!HearingAudio) {
-    throw new Error('Native HearingAudio module is unavailable.');
-  }
-
+const validateGains = (gains: EqGains): void => {
   if (gains.length !== EQ_BAND_COUNT) {
     throw new Error('Exactly seven EQ gain values are required.');
   }
 
-  const validGains = gains.every(
+  const valid = gains.every(
     gain =>
       Number.isFinite(gain) &&
       gain >= MIN_GAIN &&
       gain <= MAX_GAIN,
   );
 
-  if (!validGains) {
+  if (!valid) {
     throw new Error('EQ gains must be between -6 dB and +6 dB.');
   }
+};
+
+const checkModule = (): void => {
+  if (!HearingAudio) {
+    throw new Error('Native HearingAudio module is unavailable.');
+  }
+};
+
+export const startHearingAudio = async (): Promise<string> => {
+  checkModule();
+  return await HearingAudio.start();
+};
+
+export const stopHearingAudio = async (): Promise<string> => {
+  checkModule();
+  return await HearingAudio.stop();
+};
+
+// Existing API: applies the same EQ to both ears.
+export const setEqGains = async (
+  gains: EqGains,
+): Promise<string> => {
+  checkModule();
+  validateGains(gains);
 
   return await HearingAudio.setEqGains(gains);
+};
+
+// New API: applies separate EQ settings to each ear.
+export const setStereoEqGains = async (
+  leftGains: EqGains,
+  rightGains: EqGains,
+): Promise<string> => {
+  checkModule();
+
+  validateGains(leftGains);
+  validateGains(rightGains);
+
+  return await HearingAudio.setStereoEqGains(
+    leftGains,
+    rightGains,
+  );
+};
+
+export const hasAudioError = async (): Promise<boolean> => {
+  checkModule();
+  return await HearingAudio.hasAudioError();
+};
+
+export const setNoiseReductionEnabled = async (
+  enabled: boolean,
+): Promise<string> => {
+  checkModule();
+  return await HearingAudio.setNoiseReductionEnabled(enabled);
 };

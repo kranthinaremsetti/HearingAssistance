@@ -1,6 +1,5 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Slider from '@react-native-community/slider';
 import { useEffect, useState } from 'react';
 import {
   Pressable,
@@ -11,8 +10,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { EQ_FREQUENCIES, setEqGains } from '../services/hearingAudio';
-
+import { setNoiseReductionEnabled } from '../../services/hearingAudio';
 const COLORS = {
   background: '#0B1220',
   card: '#151F30',
@@ -24,86 +22,51 @@ const COLORS = {
 
 const SETTINGS_KEY = 'hearingassist_audio_settings';
 const PROFILE_KEY = 'hearingassist_audiogram';
-const EQ_KEY = 'hearingassist_eq_gains';
-
-const DEFAULT_GAINS = [0, 0, 3, 0, 0, 0, 0];
 
 export default function SettingsScreen() {
-  const [noiseReduction, setNoiseReduction] = useState(true);
+  const [noiseReduction, setNoiseReduction] = useState(false);
   const [speechEnhancement, setSpeechEnhancement] = useState(true);
   const [mode, setMode] = useState<'normal' | 'speech'>('normal');
+
   const [leftConfigured, setLeftConfigured] = useState(false);
   const [rightConfigured, setRightConfigured] = useState(false);
 
-  const [eqGains, setEqGainsState] = useState<number[]>(DEFAULT_GAINS);
-  const [eqStatus, setEqStatus] = useState('Loading equalizer...');
-  const [eqError, setEqError] = useState('');
-
   useEffect(() => {
+    let mounted = true;
+
     const loadSettings = async () => {
       try {
         const saved = await AsyncStorage.getItem(SETTINGS_KEY);
 
-        if (saved) {
+        if (saved && mounted) {
           const parsed = JSON.parse(saved);
-          setNoiseReduction(parsed.noiseReduction ?? true);
+
+          const savedNoiseReduction = parsed.noiseReduction ?? false;
+
+setNoiseReduction(savedNoiseReduction);
+
+await setNoiseReductionEnabled(savedNoiseReduction);
           setSpeechEnhancement(parsed.speechEnhancement ?? true);
           setMode(parsed.mode ?? 'normal');
         }
 
         const profile = await AsyncStorage.getItem(PROFILE_KEY);
 
-        if (profile) {
+        if (profile && mounted) {
           const parsed = JSON.parse(profile);
 
           setLeftConfigured(
             !!parsed.leftEar &&
-            Object.values(parsed.leftEar).every(
-              value => String(value).trim() !== ''
-            )
+              Object.values(parsed.leftEar).every(
+                value => String(value).trim() !== ''
+              )
           );
 
           setRightConfigured(
             !!parsed.rightEar &&
-            Object.values(parsed.rightEar).every(
-              value => String(value).trim() !== ''
-            )
-          );
-        }
-
-        const savedGains = await AsyncStorage.getItem(EQ_KEY);
-
-        let gains = DEFAULT_GAINS;
-
-        if (savedGains) {
-          const parsedGains = JSON.parse(savedGains);
-
-          if (
-            Array.isArray(parsedGains) &&
-            parsedGains.length === 7 &&
-            parsedGains.every(
-              value =>
-                typeof value === 'number' &&
-                Number.isFinite(value) &&
-                value >= -6 &&
-                value <= 6
-            )
-          ) {
-            gains = parsedGains;
-          }
-        }
-
-        setEqGainsState(gains);
-
-        try {
-          await setEqGains(gains);
-          setEqStatus('Equalizer settings ready');
-        } catch (error) {
-          setEqStatus('Native audio engine unavailable');
-          setEqError(
-            error instanceof Error
-              ? error.message
-              : 'Could not load equalizer settings.'
+              Object.values(parsed.rightEar).every(
+                value => String(value).trim() !== ''
+              )
           );
         }
       } catch (error) {
@@ -112,6 +75,10 @@ export default function SettingsScreen() {
     };
 
     loadSettings();
+
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const saveSettings = async (
@@ -133,10 +100,21 @@ export default function SettingsScreen() {
     }
   };
 
-  const toggleNoiseReduction = (value: boolean) => {
+  const toggleNoiseReduction = async (value: boolean) => {
+  try {
+    await setNoiseReductionEnabled(value);
+
     setNoiseReduction(value);
-    saveSettings(value, speechEnhancement, mode);
-  };
+
+    await saveSettings(
+      value,
+      speechEnhancement,
+      mode
+    );
+  } catch (error) {
+    console.error('Noise reduction update failed:', error);
+  }
+};
 
   const toggleSpeechEnhancement = (value: boolean) => {
     setSpeechEnhancement(value);
@@ -146,38 +124,6 @@ export default function SettingsScreen() {
   const selectMode = (value: 'normal' | 'speech') => {
     setMode(value);
     saveSettings(noiseReduction, speechEnhancement, value);
-  };
-
-  const updateEqGain = (index: number, value: number) => {
-    const updated = [...eqGains];
-    updated[index] = Math.round(value * 2) / 2;
-    setEqGainsState(updated);
-  };
-
-  const applyEqGains = async (gains: number[]) => {
-    try {
-      setEqError('');
-
-      await AsyncStorage.setItem(EQ_KEY, JSON.stringify(gains));
-      await setEqGains(gains);
-
-      setEqStatus('Equalizer settings applied');
-    } catch (error) {
-      setEqStatus('Could not apply equalizer settings');
-
-      setEqError(
-        error instanceof Error
-          ? error.message
-          : 'An error occurred while updating the equalizer.'
-      );
-    }
-  };
-
-  const resetEqualizer = async () => {
-    const flatGains = [0, 0, 0, 0, 0, 0, 0];
-
-    setEqGainsState(flatGains);
-    await applyEqGains(flatGains);
   };
 
   const renderToggle = (
@@ -213,12 +159,13 @@ export default function SettingsScreen() {
           Manage your personalized hearing preferences.
         </Text>
 
+        {/* Audio Preferences */}
         <View style={styles.card}>
           <Text style={styles.heading}>Audio Preferences</Text>
 
           {renderToggle(
             'Noise Reduction',
-            'Noise reduction is a planned feature and is not connected to the audio engine yet.',
+            'Neural noise suppression using RNNoise in the live audio pipeline.',
             noiseReduction,
             toggleNoiseReduction
           )}
@@ -233,72 +180,7 @@ export default function SettingsScreen() {
           )}
         </View>
 
-        <View style={styles.card}>
-          <View style={styles.eqHeader}>
-            <View style={styles.eqHeaderInfo}>
-              <Text style={styles.heading}>Equalizer</Text>
-              <Text style={styles.cardDescription}>
-                Adjust the gain of each frequency band.
-              </Text>
-            </View>
-
-            <Pressable
-              style={styles.resetButton}
-              onPress={resetEqualizer}
-            >
-              <Text style={styles.resetButtonText}>Reset</Text>
-            </Pressable>
-          </View>
-
-          <View style={styles.eqScale}>
-            <Text style={styles.scaleText}>-6 dB</Text>
-            <Text style={styles.scaleText}>0 dB</Text>
-            <Text style={styles.scaleText}>+6 dB</Text>
-          </View>
-
-          {EQ_FREQUENCIES.map((frequency, index) => (
-            <View key={frequency} style={styles.eqBand}>
-              <View style={styles.eqBandHeader}>
-                <Text style={styles.frequencyText}>
-                  {frequency >= 1000
-                    ? `${frequency / 1000} kHz`
-                    : `${frequency} Hz`}
-                </Text>
-
-                <Text style={styles.gainText}>
-                  {eqGains[index] > 0 ? '+' : ''}
-                  {eqGains[index].toFixed(1)} dB
-                </Text>
-              </View>
-
-              <Slider
-                style={styles.slider}
-                minimumValue={-6}
-                maximumValue={6}
-                step={0.5}
-                value={eqGains[index]}
-                onValueChange={value => updateEqGain(index, value)}
-                onSlidingComplete={() => applyEqGains(eqGains)}
-                minimumTrackTintColor={COLORS.primary}
-                maximumTrackTintColor="#475569"
-                thumbTintColor={COLORS.primary}
-              />
-            </View>
-          ))}
-
-          <Text style={styles.eqStatus}>{eqStatus}</Text>
-
-          {eqError ? (
-            <Text style={styles.errorText}>{eqError}</Text>
-          ) : null}
-
-          <Text style={styles.eqNote}>
-            Changes are sent to the audio engine when you release a slider.
-            The available gain range is a prototype control, not a clinically
-            calibrated hearing prescription.
-          </Text>
-        </View>
-
+        {/* Processing Mode */}
         <View style={styles.card}>
           <Text style={styles.heading}>Processing Mode</Text>
 
@@ -349,8 +231,14 @@ export default function SettingsScreen() {
               </Text>
             </Pressable>
           </View>
+
+          <Text style={styles.infoNote}>
+            Processing mode selection is currently a saved preference.
+            Speech-specific processing is not implemented yet.
+          </Text>
         </View>
 
+        {/* Audiogram Profiles */}
         <View style={styles.card}>
           <Text style={styles.heading}>Audiogram Profiles</Text>
 
@@ -369,29 +257,38 @@ export default function SettingsScreen() {
               {rightConfigured ? 'Configured' : 'Not configured'}
             </Text>
           </View>
+
+          <Text style={styles.infoNote}>
+            Your saved hearing thresholds are used as the reference
+            information for your Hearing Profile.
+          </Text>
         </View>
 
+        {/* Device Connection */}
         <View style={styles.card}>
           <Text style={styles.heading}>Device Connection</Text>
 
           <View style={styles.statusRow}>
             <Text style={styles.statusTitle}>Bluetooth Earbuds</Text>
-            <Text style={styles.offlineStatus}>Not connected</Text>
+            <Text style={styles.offlineStatus}>Not detected</Text>
           </View>
 
           <Text style={styles.cardDescription}>
-            Bluetooth device detection and connection will be implemented
-            in a later stage.
+            Bluetooth device detection and connection management
+            will be implemented in a later stage.
           </Text>
         </View>
 
+        {/* Prototype Information */}
         <View style={styles.notice}>
-          <Text style={styles.noticeTitle}>Prototype Settings</Text>
+          <Text style={styles.noticeTitle}>Prototype Information</Text>
 
           <Text style={styles.noticeText}>
-            The equalizer controls are connected to the native audio engine.
-            Noise reduction and speech enhancement are currently interface
-            preferences only and do not modify live audio.
+            Hearing adjustments are managed through the Hearing Profile.
+            The native audio engine applies frequency-specific audio
+            processing. Noise reduction and speech enhancement are
+            currently interface preferences only and do not modify
+            live audio.
           </Text>
         </View>
 
@@ -469,75 +366,6 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     marginTop: 2,
   },
-  eqHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-  },
-  eqHeaderInfo: {
-    flex: 1,
-    paddingRight: 10,
-  },
-  resetButton: {
-    backgroundColor: '#173B40',
-    borderRadius: 9,
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-  },
-  resetButtonText: {
-    color: COLORS.primary,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  eqScale: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 5,
-    marginBottom: 8,
-  },
-  scaleText: {
-    color: COLORS.secondary,
-    fontSize: 10,
-  },
-  eqBand: {
-    marginTop: 12,
-  },
-  eqBandHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  frequencyText: {
-    color: COLORS.text,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  gainText: {
-    color: COLORS.primary,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  slider: {
-    width: '100%',
-    height: 38,
-  },
-  eqStatus: {
-    color: COLORS.primary,
-    fontSize: 11,
-    marginTop: 12,
-    fontWeight: '700',
-  },
-  errorText: {
-    color: '#FCA5A5',
-    fontSize: 11,
-    marginTop: 6,
-  },
-  eqNote: {
-    color: COLORS.secondary,
-    fontSize: 10,
-    lineHeight: 16,
-    marginTop: 12,
-  },
   modeContainer: {
     flexDirection: 'row',
     gap: 10,
@@ -587,6 +415,12 @@ const styles = StyleSheet.create({
     color: '#F5B942',
     fontSize: 11,
     fontWeight: '700',
+  },
+  infoNote: {
+    color: COLORS.secondary,
+    fontSize: 10,
+    lineHeight: 16,
+    marginTop: 14,
   },
   notice: {
     backgroundColor: '#302A20',

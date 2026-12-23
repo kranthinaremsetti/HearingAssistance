@@ -1,5 +1,6 @@
 
-import { useState } from 'react';
+import { useRouter } from 'expo-router';
+import { useEffect, useState } from 'react';
 import {
   Alert,
   Pressable,
@@ -11,10 +12,10 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
+  hasAudioError,
   startHearingAudio,
   stopHearingAudio,
-} from '../services/hearingAudio';
-
+} from '../../services/hearingAudio';
 const COLORS = {
   background: '#0B1220',
   card: '#151F30',
@@ -26,10 +27,36 @@ const COLORS = {
 };
 
 export default function HomeScreen() {
+  const router = useRouter();
   const [isActive, setIsActive] = useState(false);
   const [noiseReduction, setNoiseReduction] = useState(true);
   const [isProcessing, setIsProcessing] = useState(false);
+  useEffect(() => {
+  if (!isActive) return;
 
+  const interval = setInterval(async () => {
+    try {
+      const hasError = await hasAudioError();
+
+      if (hasError) {
+        clearInterval(interval);
+
+        await stopHearingAudio();
+
+        setIsActive(false);
+
+        Alert.alert(
+          'Audio Disconnected',
+          'Your audio device was disconnected. Reconnect your earbuds and start assistance again.'
+        );
+      }
+    } catch (error) {
+      console.log('Audio status check failed:', error);
+    }
+  }, 500);
+
+  return () => clearInterval(interval);
+}, [isActive]);
   const handleAssistance = async () => {
     if (isProcessing) return;
 
@@ -53,6 +80,7 @@ export default function HomeScreen() {
     }
   };
 
+  
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="light-content" />
@@ -149,27 +177,31 @@ export default function HomeScreen() {
             {isActive ? 'AUDIO ENGINE ACTIVE' : 'READY TO START'}
           </Text>
         </View>
+{/* Hearing Profiles */}
+<View style={styles.sectionHeader}>
+  <Text style={styles.sectionTitle}>Hearing Profile</Text>
+  <Text style={styles.sectionAction}>Personalized</Text>
+</View>
 
-        {/* Hearing Profiles */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Hearing Profile</Text>
-          <Text style={styles.sectionAction}>Personalized</Text>
-        </View>
+<Pressable
+  onPress={() => router.push('/hearing-profile')}
+  style={({ pressed }) => [
+    styles.earRow,
+    pressed && { opacity: 0.7 },
+  ]}
+>
+  <View style={styles.earCard}>
+    <Text style={styles.earEmoji}>◖</Text>
+    <Text style={styles.earTitle}>Left Ear</Text>
+    <Text style={styles.muted}>Configure profile</Text>
+  </View>
 
-        <View style={styles.earRow}>
-          <View style={styles.earCard}>
-            <Text style={styles.earEmoji}>◖</Text>
-            <Text style={styles.earTitle}>Left Ear</Text>
-            <Text style={styles.muted}>Not configured</Text>
-          </View>
-
-          <View style={styles.earCard}>
-            <Text style={styles.earEmoji}>◗</Text>
-            <Text style={styles.earTitle}>Right Ear</Text>
-            <Text style={styles.muted}>Not configured</Text>
-          </View>
-        </View>
-
+  <View style={styles.earCard}>
+    <Text style={styles.earEmoji}>◗</Text>
+    <Text style={styles.earTitle}>Right Ear</Text>
+    <Text style={styles.muted}>Configure profile</Text>
+  </View>
+</Pressable>
         {/* Audio Controls */}
         <Text style={[styles.sectionTitle, styles.audioHeading]}>
           Audio Enhancement

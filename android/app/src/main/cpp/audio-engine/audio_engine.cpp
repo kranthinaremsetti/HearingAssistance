@@ -7,20 +7,73 @@
 #include <mutex>
 #include <cstdint>
 #include <algorithm>
+#include <android/log.h>
+#include <thread>
+#include <chrono>
+
+#define LOG_TAG "HearingAssistAudio"
+
+#define LOG_INFO(...) \
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+
+static void logStreamInfo(
+    const char* name,
+    const std::shared_ptr<oboe::AudioStream>& stream
+) {
+    if (!stream) return;
+
+    LOG_INFO(
+        "%s | SampleRate=%d | Channels=%d | DeviceId=%d",
+        name,
+        stream->getSampleRate(),
+        stream->getChannelCount(),
+        stream->getDeviceId()
+    );
+
+    LOG_INFO(
+        "%s | FramesPerBurst=%d | BufferCapacity=%d | BufferSize=%d",
+        name,
+        stream->getFramesPerBurst(),
+        stream->getBufferCapacityInFrames(),
+        stream->getBufferSizeInFrames()
+    );
+
+    LOG_INFO(
+        "%s | SharingMode=%d | PerformanceMode=%d",
+        name,
+        static_cast<int>(stream->getSharingMode()),
+        static_cast<int>(stream->getPerformanceMode())
+    );
+}
 
 constexpr int32_t SAMPLE_RATE = 48000;
 constexpr uint32_t BUFFER_SIZE = 4096;
 constexpr uint32_t BUFFER_MASK = BUFFER_SIZE - 1;
 
-static_assert((BUFFER_SIZE & BUFFER_MASK) == 0,
-              "Buffer size must be a power of two");
+static_assert(
+    (BUFFER_SIZE & BUFFER_MASK) == 0,
+    "Buffer size must be a power of two"
+);
 
 static float audioBuffer[BUFFER_SIZE]{};
 
 static std::atomic<uint32_t> writeIndex{0};
 static std::atomic<uint32_t> readIndex{0};
 
+static std::atomic<uint64_t> inputDroppedFrames{0};
+static std::atomic<uint64_t> outputUnderrunFrames{0};
+
+static std::atomic<uint32_t> maxBufferOccupancy{0};
+static std::atomic<uint32_t> minBufferOccupancy{BUFFER_SIZE};
+
+static std::atomic<uint64_t> outputFramesProcessed{0};
+static std::atomic<uint64_t> startupUnderrunFrames{0};
+static std::atomic<uint64_t> steadyUnderrunFrames{0};
+
+static constexpr uint64_t STARTUP_FRAMES = 48000ULL * 3;
+
 static std::mutex engineMutex;
+static std::mutex gainUpdateMutex;
 
 static std::shared_ptr<oboe::AudioStream> inputStream;
 static std::shared_ptr<oboe::AudioStream> outputStream;
@@ -66,10 +119,6 @@ public:
     }
 };
 
-static AudioLimiter audioLimiter;
-
-
-
 class BiquadFilter {
 private:
     float b0 = 1.0f;
@@ -84,18 +133,24 @@ private:
     float y2 = 0.0f;
 
 public:
-    void configure(float frequency, float gainDb,
-                   float q, float sampleRate) {
-
-        if (frequency <= 0.0f ||
+    void configure(
+        float frequency,
+        float gainDb,
+        float q,
+        float sampleRate
+    ) {
+        if (
+            frequency <= 0.0f ||
             frequency >= sampleRate / 2.0f ||
-            q <= 0.0f) {
+            q <= 0.0f
+        ) {
             return;
         }
 
         float A = std::pow(10.0f, gainDb / 40.0f);
-        float w0 = 2.0f * 3.14159265359f *
-                   frequency / sampleRate;
+
+        float w0 =
+            2.0f * 3.14159265359f * frequency / sampleRate;
 
         float alpha = std::sin(w0) / (2.0f * q);
         float cosw0 = std::cos(w0);
@@ -143,37 +198,41 @@ static const float EQ_FREQUENCIES[EQ_BAND_COUNT] = {
     8000.0f
 };
 
-static const float EQ_GAINS[EQ_BAND_COUNT] = {
-    0.0f,
-    0.0f,
-    3.0f,
-    0.0f,
-    0.0f,
-    0.0f,
-    0.0f
+static std::atomic<float> requestedLeftGains[EQ_BAND_COUNT] = {
+    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
 
-static std::atomic<float> requestedGains[EQ_BAND_COUNT] = {
+static std::atomic<float> requestedRightGains[EQ_BAND_COUNT] = {
     0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
 
 static std::atomic<uint32_t> requestedGainVersion{0};
 static uint32_t appliedGainVersion = 0;
 
-static std::mutex gainUpdateMutex;
+static BiquadFilter leftEqFilters[EQ_BAND_COUNT];
+static BiquadFilter rightEqFilters[EQ_BAND_COUNT];
 
-static BiquadFilter eqFilters[EQ_BAND_COUNT];
+static AudioLimiter leftLimiter;
+static AudioLimiter rightLimiter;
 
 static void configureEqualizer() {
     for (int i = 0; i < EQ_BAND_COUNT; i++) {
-        eqFilters[i].configure(
+        leftEqFilters[i].configure(
             EQ_FREQUENCIES[i],
-            requestedGains[i].load(std::memory_order_relaxed),
+            requestedLeftGains[i].load(std::memory_order_relaxed),
             1.0f,
             SAMPLE_RATE
         );
 
-        eqFilters[i].reset();
+        rightEqFilters[i].configure(
+            EQ_FREQUENCIES[i],
+            requestedRightGains[i].load(std::memory_order_relaxed),
+            1.0f,
+            SAMPLE_RATE
+        );
+
+        leftEqFilters[i].reset();
+        rightEqFilters[i].reset();
     }
 
     appliedGainVersion =
@@ -188,10 +247,15 @@ static void applyPendingEqChanges() {
         return;
     }
 
-    float gains[EQ_BAND_COUNT];
+    float leftGains[EQ_BAND_COUNT];
+    float rightGains[EQ_BAND_COUNT];
 
     for (int i = 0; i < EQ_BAND_COUNT; i++) {
-        gains[i] = requestedGains[i].load(
+        leftGains[i] = requestedLeftGains[i].load(
+            std::memory_order_relaxed
+        );
+
+        rightGains[i] = requestedRightGains[i].load(
             std::memory_order_relaxed
         );
     }
@@ -204,9 +268,16 @@ static void applyPendingEqChanges() {
     }
 
     for (int i = 0; i < EQ_BAND_COUNT; i++) {
-        eqFilters[i].configure(
+        leftEqFilters[i].configure(
             EQ_FREQUENCIES[i],
-            gains[i],
+            leftGains[i],
+            1.0f,
+            SAMPLE_RATE
+        );
+
+        rightEqFilters[i].configure(
+            EQ_FREQUENCIES[i],
+            rightGains[i],
             1.0f,
             SAMPLE_RATE
         );
@@ -215,6 +286,71 @@ static void applyPendingEqChanges() {
     appliedGainVersion = version;
 }
 
+static bool validateGains(
+    JNIEnv* env,
+    jfloatArray gains,
+    jfloat* values
+) {
+    if (
+        gains == nullptr ||
+        env->GetArrayLength(gains) != EQ_BAND_COUNT
+    ) {
+        return false;
+    }
+
+    env->GetFloatArrayRegion(
+        gains,
+        0,
+        EQ_BAND_COUNT,
+        values
+    );
+
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return false;
+    }
+
+    for (int i = 0; i < EQ_BAND_COUNT; i++) {
+        if (
+            !std::isfinite(values[i]) ||
+            values[i] < -6.0f ||
+            values[i] > 6.0f
+        ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static void publishGains(
+    const jfloat* left,
+    const jfloat* right
+) {
+    std::lock_guard<std::mutex> lock(gainUpdateMutex);
+
+    requestedGainVersion.fetch_add(
+        1,
+        std::memory_order_acq_rel
+    );
+
+    for (int i = 0; i < EQ_BAND_COUNT; i++) {
+        requestedLeftGains[i].store(
+            left[i],
+            std::memory_order_relaxed
+        );
+
+        requestedRightGains[i].store(
+            right[i],
+            std::memory_order_relaxed
+        );
+    }
+
+    requestedGainVersion.fetch_add(
+        1,
+        std::memory_order_release
+    );
+}
 
 class AudioCallback : public oboe::AudioStreamDataCallback {
 public:
@@ -243,6 +379,11 @@ public:
                 available
             );
 
+            inputDroppedFrames.fetch_add(
+                static_cast<uint64_t>(numFrames) - framesToWrite,
+                std::memory_order_relaxed
+            );
+
             for (uint32_t i = 0; i < framesToWrite; ++i) {
                 audioBuffer[(write + i) & BUFFER_MASK] = samples[i];
             }
@@ -251,6 +392,34 @@ public:
                 write + framesToWrite,
                 std::memory_order_release
             );
+
+            uint32_t occupancy =
+                write + framesToWrite - read;
+
+            uint32_t previous =
+                maxBufferOccupancy.load(std::memory_order_relaxed);
+
+            uint32_t previousMin =
+                minBufferOccupancy.load(std::memory_order_relaxed);
+
+            while (
+                occupancy < previousMin &&
+                !minBufferOccupancy.compare_exchange_weak(
+                    previousMin,
+                    occupancy,
+                    std::memory_order_relaxed
+                )
+            ) {}
+
+            while (
+                occupancy > previous &&
+                !maxBufferOccupancy.compare_exchange_weak(
+                    previous,
+                    occupancy,
+                    std::memory_order_relaxed
+                )
+            ) {}
+
         } else {
             applyPendingEqChanges();
 
@@ -269,14 +438,51 @@ public:
                 available
             );
 
+            uint64_t missingFrames =
+                static_cast<uint64_t>(numFrames) - framesToRead;
+
+            outputUnderrunFrames.fetch_add(
+                missingFrames,
+                std::memory_order_relaxed
+            );
+
+            uint64_t currentFrame = outputFramesProcessed.fetch_add(
+                static_cast<uint64_t>(numFrames),
+                std::memory_order_relaxed
+            );
+
+            if (currentFrame < STARTUP_FRAMES) {
+                startupUnderrunFrames.fetch_add(
+                    missingFrames,
+                    std::memory_order_relaxed
+                );
+            } else {
+                steadyUnderrunFrames.fetch_add(
+                    missingFrames,
+                    std::memory_order_relaxed
+                );
+            }
+
             for (uint32_t i = 0; i < framesToRead; ++i) {
-                float sample = audioBuffer[(read + i) & BUFFER_MASK];
+                float inputSample =
+                    audioBuffer[(read + i) & BUFFER_MASK];
+
+                float leftSample = inputSample;
+                float rightSample = inputSample;
 
                 for (int band = 0; band < EQ_BAND_COUNT; band++) {
-                    sample = eqFilters[band].process(sample);
+                    leftSample =
+                        leftEqFilters[band].process(leftSample);
+
+                    rightSample =
+                        rightEqFilters[band].process(rightSample);
                 }
 
-                samples[i] = audioLimiter.process(sample);
+                samples[i * 2] =
+                    leftLimiter.process(leftSample);
+
+                samples[i * 2 + 1] =
+                    rightLimiter.process(rightSample);
             }
 
             for (
@@ -284,7 +490,8 @@ public:
                 i < static_cast<uint32_t>(numFrames);
                 ++i
             ) {
-                samples[i] = 0.0f;
+                samples[i * 2] = 0.0f;
+                samples[i * 2 + 1] = 0.0f;
             }
 
             readIndex.store(
@@ -320,6 +527,39 @@ static void closeStreams() {
     readIndex.store(0);
 }
 
+static std::atomic<bool> audioStreamError{false};
+
+class AudioErrorCallback : public oboe::AudioStreamErrorCallback {
+public:
+    void onErrorBeforeClose(
+        oboe::AudioStream* stream,
+        oboe::Result error
+    ) override {
+        LOG_INFO(
+            "AUDIO ERROR BEFORE CLOSE | Result=%d",
+            static_cast<int>(error)
+        );
+    }
+
+    void onErrorAfterClose(
+        oboe::AudioStream* stream,
+        oboe::Result error
+    ) override {
+        audioStreamError.store(
+            true,
+            std::memory_order_relaxed
+        );
+
+        LOG_INFO(
+            "AUDIO ERROR AFTER CLOSE | Result=%d",
+            static_cast<int>(error)
+        );
+    }
+};
+
+static std::shared_ptr<AudioErrorCallback> audioErrorCallback =
+    std::make_shared<AudioErrorCallback>();
+
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
@@ -334,19 +574,36 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     closeStreams();
 
+    readIndex.store(0, std::memory_order_relaxed);
+    writeIndex.store(0, std::memory_order_relaxed);
+
     configureEqualizer();
-audioLimiter.reset();
+
+    inputDroppedFrames.store(0);
+    outputUnderrunFrames.store(0);
+    maxBufferOccupancy.store(0);
+    minBufferOccupancy.store(BUFFER_SIZE);
+    outputFramesProcessed.store(0);
+    startupUnderrunFrames.store(0);
+    steadyUnderrunFrames.store(0);
+
+    leftLimiter.reset();
+    rightLimiter.reset();
 
     oboe::AudioStreamBuilder outputBuilder;
+
     outputBuilder.setDirection(oboe::Direction::Output);
-    outputBuilder.setPerformanceMode(oboe::PerformanceMode::LowLatency);
+    outputBuilder.setPerformanceMode(
+        oboe::PerformanceMode::LowLatency
+    );
     outputBuilder.setSharingMode(oboe::SharingMode::Shared);
     outputBuilder.setFormat(oboe::AudioFormat::Float);
-    outputBuilder.setChannelCount(oboe::ChannelCount::Mono);
+    outputBuilder.setChannelCount(oboe::ChannelCount::Stereo);
     outputBuilder.setSampleRate(SAMPLE_RATE);
     outputBuilder.setUsage(oboe::Usage::Media);
     outputBuilder.setContentType(oboe::ContentType::Speech);
     outputBuilder.setDataCallback(&outputCallback);
+    outputBuilder.setErrorCallback(audioErrorCallback);
 
     oboe::Result result = outputBuilder.openStream(outputStream);
 
@@ -356,13 +613,17 @@ audioLimiter.reset();
     }
 
     oboe::AudioStreamBuilder inputBuilder;
+
     inputBuilder.setDirection(oboe::Direction::Input);
-    inputBuilder.setPerformanceMode(oboe::PerformanceMode::LowLatency);
+    inputBuilder.setPerformanceMode(
+        oboe::PerformanceMode::LowLatency
+    );
     inputBuilder.setSharingMode(oboe::SharingMode::Shared);
     inputBuilder.setFormat(oboe::AudioFormat::Float);
     inputBuilder.setChannelCount(oboe::ChannelCount::Mono);
     inputBuilder.setSampleRate(SAMPLE_RATE);
     inputBuilder.setDataCallback(&inputCallback);
+    inputBuilder.setErrorCallback(audioErrorCallback);
 
     result = inputBuilder.openStream(inputStream);
 
@@ -371,18 +632,14 @@ audioLimiter.reset();
         return JNI_FALSE;
     }
 
-    if (inputStream->getSampleRate() != outputStream->getSampleRate() ||
+    if (
+        inputStream->getSampleRate() != SAMPLE_RATE ||
+        outputStream->getSampleRate() != SAMPLE_RATE ||
         inputStream->getChannelCount() != 1 ||
-        outputStream->getChannelCount() != 1 ||
+        outputStream->getChannelCount() != 2 ||
         inputStream->getFormat() != oboe::AudioFormat::Float ||
-        outputStream->getFormat() != oboe::AudioFormat::Float) {
-        closeStreams();
-        return JNI_FALSE;
-    }
-
-    result = outputStream->requestStart();
-
-    if (result != oboe::Result::OK) {
+        outputStream->getFormat() != oboe::AudioFormat::Float
+    ) {
         closeStreams();
         return JNI_FALSE;
     }
@@ -394,6 +651,40 @@ audioLimiter.reset();
         return JNI_FALSE;
     }
 
+    bool bufferReady = false;
+
+    for (int i = 0; i < 100; ++i) {
+        uint32_t write =
+            writeIndex.load(std::memory_order_acquire);
+
+        uint32_t read =
+            readIndex.load(std::memory_order_acquire);
+
+        if (write - read >= 960) {
+            bufferReady = true;
+            break;
+        }
+
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(1)
+        );
+    }
+
+    if (!bufferReady) {
+        closeStreams();
+        return JNI_FALSE;
+    }
+
+    result = outputStream->requestStart();
+
+    if (result != oboe::Result::OK) {
+        closeStreams();
+        return JNI_FALSE;
+    }
+
+    logStreamInfo("INPUT", inputStream);
+    logStreamInfo("OUTPUT", outputStream);
+
     return JNI_TRUE;
 }
 
@@ -404,7 +695,40 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStop(
     jobject
 ) {
     std::lock_guard<std::mutex> lock(engineMutex);
+
+    LOG_INFO(
+        "BUFFER STATS | InputDropped=%llu | OutputUnderrun=%llu | MaxOccupancy=%u",
+        static_cast<unsigned long long>(inputDroppedFrames.load()),
+        static_cast<unsigned long long>(outputUnderrunFrames.load()),
+        maxBufferOccupancy.load()
+    );
+
+    LOG_INFO(
+        "UNDERRUN SPLIT | First3Seconds=%llu | After3Seconds=%llu",
+        static_cast<unsigned long long>(startupUnderrunFrames.load()),
+        static_cast<unsigned long long>(steadyUnderrunFrames.load())
+    );
+
+    LOG_INFO(
+        "BUFFER RANGE | MinOccupancy=%u | MaxOccupancy=%u",
+        minBufferOccupancy.load(),
+        maxBufferOccupancy.load()
+    );
+
     closeStreams();
+
+    audioStreamError.store(false, std::memory_order_relaxed);
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeHasError(
+    JNIEnv*,
+    jobject
+) {
+    return audioStreamError.load(std::memory_order_acquire)
+        ? JNI_TRUE
+        : JNI_FALSE;
 }
 
 extern "C"
@@ -414,56 +738,48 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetEqGains(
     jobject,
     jfloatArray gains
 ) {
-    if (gains == nullptr) {
-        return JNI_FALSE;
-    }
-
-    if (env->GetArrayLength(gains) != EQ_BAND_COUNT) {
-        return JNI_FALSE;
-    }
-
     jfloat values[EQ_BAND_COUNT];
 
-    env->GetFloatArrayRegion(
-        gains,
-        0,
-        EQ_BAND_COUNT,
-        values
-    );
-
-    if (env->ExceptionCheck()) {
-        env->ExceptionClear();
+    if (!validateGains(env, gains, values)) {
         return JNI_FALSE;
     }
 
-    for (int i = 0; i < EQ_BAND_COUNT; i++) {
-        if (!std::isfinite(values[i]) ||
-            values[i] < -6.0f ||
-            values[i] > 6.0f) {
-            return JNI_FALSE;
-        }
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(gainUpdateMutex);
-
-        requestedGainVersion.fetch_add(
-            1,
-            std::memory_order_acq_rel
-        );
-
-        for (int i = 0; i < EQ_BAND_COUNT; i++) {
-            requestedGains[i].store(
-                values[i],
-                std::memory_order_relaxed
-            );
-        }
-
-        requestedGainVersion.fetch_add(
-            1,
-            std::memory_order_release
-        );
-    }
+    publishGains(values, values);
 
     return JNI_TRUE;
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetStereoEqGains(
+    JNIEnv* env,
+    jobject,
+    jfloatArray leftGains,
+    jfloatArray rightGains
+) {
+    jfloat leftValues[EQ_BAND_COUNT];
+    jfloat rightValues[EQ_BAND_COUNT];
+
+    if (
+        !validateGains(env, leftGains, leftValues) ||
+        !validateGains(env, rightGains, rightValues)
+    ) {
+        return JNI_FALSE;
+    }
+
+    publishGains(leftValues, rightValues);
+
+    return JNI_TRUE;
+}
+
+// Temporary compatibility stub.
+// Noise reduction is disabled until the RNNoise pipeline is redesigned.
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetNoiseReductionEnabled(
+    JNIEnv*,
+    jobject,
+    jboolean
+) {
+    LOG_INFO("Noise Reduction temporarily disabled");
 }
