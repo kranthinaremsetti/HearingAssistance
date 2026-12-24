@@ -18,9 +18,9 @@ class HearingAudioModule(
             System.loadLibrary("hearingassist-audio")
         }
 
-        private const val EQ_BAND_COUNT = 7
-        private const val MIN_GAIN = -6.0f
-        private const val MAX_GAIN = 6.0f
+        private const val EQ_BAND_COUNT = 9
+        private const val MIN_GAIN = -12.0f
+        private const val MAX_GAIN = 12.0f
     }
 
     override fun getName() = "HearingAudio"
@@ -29,12 +29,20 @@ class HearingAudioModule(
     private external fun nativeStop()
     private external fun nativeSetEqGains(gains: FloatArray): Boolean
     private external fun nativeHasError(): Boolean
+    private external fun nativeSetWDRCEnabled(enabled: Boolean)
     private external fun nativeSetNoiseReductionEnabled(enabled: Boolean)
     private external fun nativeSetStereoEqGains(
         leftGains: FloatArray,
         rightGains: FloatArray
     ): Boolean
-
+    
+    private external fun nativeSetWDRCParameters(
+        kneePoint: Float,
+        ratio: Float,
+        maxGain: Float,
+        attack: Float,
+        release: Float
+    ): Boolean
     @ReactMethod
 fun hasAudioError(promise: Promise) {
     try {
@@ -45,12 +53,64 @@ fun hasAudioError(promise: Promise) {
 }
 
     @ReactMethod
+fun setWDRCParameters(
+    kneePoint: Double,
+    ratio: Double,
+    maxGain: Double,
+    attack: Double,
+    release: Double,
+    promise: Promise
+) {
+    try {
+        val valid =
+            kneePoint in -50.0..-20.0 &&
+            ratio in 1.0..4.0 &&
+            maxGain in 0.0..12.0 &&
+            attack in 5.0..50.0 &&
+            release in 50.0..300.0
+
+        if (!valid) {
+            promise.reject("INVALID_PARAMETERS", "WDRC parameters are outside allowed ranges.")
+            return
+        }
+
+        val success = nativeSetWDRCParameters(
+            kneePoint.toFloat(),
+            ratio.toFloat(),
+            maxGain.toFloat(),
+            attack.toFloat(),
+            release.toFloat()
+        )
+
+        if (success) {
+            promise.resolve("WDRC parameters updated")
+        } else {
+            promise.reject("NATIVE_ERROR", "Could not update WDRC parameters.")
+        }
+    } catch (e: Exception) {
+        promise.reject("WDRC_ERROR", e.message, e)
+    }
+}
+
+    @ReactMethod
 fun setNoiseReductionEnabled(enabled: Boolean, promise: Promise) {
     try {
         nativeSetNoiseReductionEnabled(enabled)
         promise.resolve("Noise reduction ${if (enabled) "enabled" else "disabled"}")
     } catch (e: Exception) {
         promise.reject("NOISE_REDUCTION_ERROR", e.message, e)
+    }
+}
+
+    @ReactMethod
+fun setWDRCEnabled(enabled: Boolean, promise: Promise) {
+    try {
+        nativeSetWDRCEnabled(enabled)
+        promise.resolve(
+            "WDRC ${if (enabled) "enabled" else "disabled"}"
+        )
+    } catch (e: Exception) {
+        promise.reject("WDRC_ERROR", e.message, e)
     }
 }
 
@@ -128,7 +188,7 @@ fun setNoiseReductionEnabled(enabled: Boolean, promise: Promise) {
             if (values == null) {
                 promise.reject(
                     "INVALID_EQ_VALUES",
-                    "Exactly 7 numeric EQ values between -6 and +6 dB are required."
+                    "Exactly 9 numeric EQ values between -12 and +12 dB are required."
                 )
                 return
             }
@@ -159,7 +219,7 @@ fun setNoiseReductionEnabled(enabled: Boolean, promise: Promise) {
             if (leftValues == null || rightValues == null) {
                 promise.reject(
                     "INVALID_STEREO_EQ_VALUES",
-                    "Both ears require exactly 7 numeric EQ values between -6 and +6 dB."
+                    "Both ears require exactly 9 numeric EQ values between -12 and +12 dB."
                 )
                 return
             }

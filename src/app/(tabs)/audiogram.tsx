@@ -23,8 +23,8 @@ const COLORS = {
   right: '#EF777D',
 };
 
-const FREQUENCIES = [250, 500, 1000, 2000, 4000, 6000, 8000];
-const GRAPH_VALUES = [-10, 0, 20, 40, 60, 80, 100, 120];
+const FREQUENCIES = [250, 500, 1000, 1500 , 2000,3000, 4000, 6000, 8000];
+const GRAPH_VALUES = [-10, 0, 20, 30 , 40, 60, 80, 100, 120];
 const STORAGE_KEY = 'hearingassist_audiogram';
 const GRAPH_HEIGHT = 220;
 
@@ -35,7 +35,9 @@ const createEmptyProfile = (): EarProfile => ({
   250: '',
   500: '',
   1000: '',
+  1500: '',
   2000: '',
+  3000: '',
   4000: '',
   6000: '',
   8000: '',
@@ -120,7 +122,7 @@ export default function AudiogramScreen() {
       leftValues.some(v => v.trim() === '') ||
       rightValues.some(v => v.trim() === '')
     ) {
-      setMessage('Please enter all 14 hearing thresholds.');
+      setMessage('Please enter all 16 hearing thresholds.');
       return;
     }
 

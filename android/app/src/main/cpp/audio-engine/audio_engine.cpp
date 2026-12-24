@@ -119,6 +119,99 @@ public:
     }
 };
 
+class WDRCProcessor {
+private:
+    float envelope = 0.0f;
+    float currentGain = 1.0f;
+
+    float kneePointDb = -30.0f;
+    float compressionRatio = 2.0f;
+    float maxGainDb = 12.0f;
+
+    float attackSeconds = 0.010f;
+    float releaseSeconds = 0.100f;
+
+    float envelopeAttack = 0.0f;
+    float envelopeRelease = 0.0f;
+    float gainAttack = 0.0f;
+    float gainRelease = 0.0f;
+
+    void updateCoefficients() {
+        envelopeAttack =
+            1.0f - std::exp(-1.0f / (attackSeconds * SAMPLE_RATE));
+
+        envelopeRelease =
+            1.0f - std::exp(-1.0f / (releaseSeconds * SAMPLE_RATE));
+
+        gainAttack = envelopeAttack;
+        gainRelease = envelopeRelease;
+    }
+
+public:
+    WDRCProcessor() {
+        updateCoefficients();
+    }
+
+    void configure(
+        float knee,
+        float ratio,
+        float maximumGain,
+        float attack,
+        float release
+    ) {
+        kneePointDb = knee;
+        compressionRatio = ratio;
+        maxGainDb = maximumGain;
+        attackSeconds = attack / 1000.0f;
+        releaseSeconds = release / 1000.0f;
+
+        updateCoefficients();
+    }
+
+    float process(float sample) {
+        float magnitude = std::fabs(sample);
+
+        float coefficient =
+            magnitude > envelope
+                ? envelopeAttack
+                : envelopeRelease;
+
+        envelope += coefficient * (magnitude - envelope);
+
+        float inputDb = 20.0f * std::log10(
+            std::max(envelope, 0.000001f)
+        );
+
+        float gainDb = maxGainDb;
+
+        if (inputDb > kneePointDb) {
+            float excessLevel = inputDb - kneePointDb;
+
+            gainDb -= excessLevel *
+                (1.0f - 1.0f / compressionRatio);
+        }
+
+        gainDb = std::max(0.0f, gainDb);
+
+        float targetGain = std::pow(10.0f, gainDb / 20.0f);
+
+        float gainCoefficient =
+            targetGain < currentGain
+                ? gainAttack
+                : gainRelease;
+
+        currentGain += gainCoefficient *
+            (targetGain - currentGain);
+
+        return sample * currentGain;
+    }
+
+    void reset() {
+        envelope = 0.0f;
+        currentGain = 1.0f;
+    }
+};
+
 class BiquadFilter {
 private:
     float b0 = 1.0f;
@@ -186,26 +279,27 @@ public:
     }
 };
 
-static constexpr int EQ_BAND_COUNT = 7;
+static constexpr int EQ_BAND_COUNT = 9;
 
 static const float EQ_FREQUENCIES[EQ_BAND_COUNT] = {
     250.0f,
     500.0f,
     1000.0f,
+    1500.0f,
     2000.0f,
+    3000.0f,
     4000.0f,
     6000.0f,
     8000.0f
 };
 
 static std::atomic<float> requestedLeftGains[EQ_BAND_COUNT] = {
-    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
 
 static std::atomic<float> requestedRightGains[EQ_BAND_COUNT] = {
-    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
-
 static std::atomic<uint32_t> requestedGainVersion{0};
 static uint32_t appliedGainVersion = 0;
 
@@ -214,6 +308,46 @@ static BiquadFilter rightEqFilters[EQ_BAND_COUNT];
 
 static AudioLimiter leftLimiter;
 static AudioLimiter rightLimiter;
+
+static WDRCProcessor leftWDRC;
+static WDRCProcessor rightWDRC;
+
+static std::atomic<float> wdrcKneePoint{-30.0f};
+static std::atomic<float> wdrcRatio{2.0f};
+static std::atomic<float> wdrcMaxGain{6.0f};
+static std::atomic<float> wdrcAttack{10.0f};
+static std::atomic<float> wdrcRelease{100.0f};
+static std::mutex wdrcUpdateMutex;
+static std::atomic<uint32_t> wdrcParameterVersion{0};
+static uint32_t appliedWdrcVersion = 0;
+
+static std::atomic<bool> wdrcEnabled{true};
+
+static void applyPendingWdrcParameters() {
+    uint32_t version =
+        wdrcParameterVersion.load(std::memory_order_acquire);
+
+    if ((version & 1u) != 0 || version == appliedWdrcVersion) {
+        return;
+    }
+
+    float knee = wdrcKneePoint.load(std::memory_order_relaxed);
+    float ratio = wdrcRatio.load(std::memory_order_relaxed);
+    float maxGain = wdrcMaxGain.load(std::memory_order_relaxed);
+    float attack = wdrcAttack.load(std::memory_order_relaxed);
+    float release = wdrcRelease.load(std::memory_order_relaxed);
+
+    if (
+        version != wdrcParameterVersion.load(std::memory_order_acquire)
+    ) {
+        return;
+    }
+
+    leftWDRC.configure(knee, ratio, maxGain, attack, release);
+    rightWDRC.configure(knee, ratio, maxGain, attack, release);
+
+    appliedWdrcVersion = version;
+}
 
 static void configureEqualizer() {
     for (int i = 0; i < EQ_BAND_COUNT; i++) {
@@ -313,8 +447,8 @@ static bool validateGains(
     for (int i = 0; i < EQ_BAND_COUNT; i++) {
         if (
             !std::isfinite(values[i]) ||
-            values[i] < -6.0f ||
-            values[i] > 6.0f
+            values[i] < -12.0f ||
+            values[i] > 12.0f
         ) {
             return false;
         }
@@ -422,7 +556,7 @@ public:
 
         } else {
             applyPendingEqChanges();
-
+            applyPendingWdrcParameters();
             uint32_t read = readIndex.load(
                 std::memory_order_relaxed
             );
@@ -478,11 +612,16 @@ public:
                         rightEqFilters[band].process(rightSample);
                 }
 
-                samples[i * 2] =
-                    leftLimiter.process(leftSample);
+                if (wdrcEnabled.load(std::memory_order_relaxed)) {
+    leftSample = leftWDRC.process(leftSample);
+    rightSample = rightWDRC.process(rightSample);
+}
 
-                samples[i * 2 + 1] =
-                    rightLimiter.process(rightSample);
+samples[i * 2] =
+    leftLimiter.process(leftSample);
+
+samples[i * 2 + 1] =
+    rightLimiter.process(rightSample);
             }
 
             for (
@@ -589,6 +728,8 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     leftLimiter.reset();
     rightLimiter.reset();
+    leftWDRC.reset();
+    rightWDRC.reset();
 
     oboe::AudioStreamBuilder outputBuilder;
 
@@ -782,4 +923,67 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetNoiseReduct
     jboolean
 ) {
     LOG_INFO("Noise Reduction temporarily disabled");
+}
+
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetWDRCEnabled(
+    JNIEnv*,
+    jobject,
+    jboolean enabled
+) {
+    wdrcEnabled.store(
+        enabled == JNI_TRUE,
+        std::memory_order_relaxed
+    );
+
+    LOG_INFO(
+        "WDRC %s",
+        enabled == JNI_TRUE ? "ENABLED" : "DISABLED"
+    );
+}
+
+extern "C"
+JNIEXPORT jboolean JNICALL
+Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetWDRCParameters(
+    JNIEnv*,
+    jobject,
+    jfloat kneePoint,
+    jfloat ratio,
+    jfloat maxGain,
+    jfloat attack,
+    jfloat release
+) {
+    if (!std::isfinite(kneePoint) ||
+        !std::isfinite(ratio) ||
+        !std::isfinite(maxGain) ||
+        !std::isfinite(attack) ||
+        !std::isfinite(release)) {
+        return JNI_FALSE;
+    }
+
+    if (kneePoint < -50.0f || kneePoint > -20.0f ||
+        ratio < 1.0f || ratio > 4.0f ||
+        maxGain < 0.0f || maxGain > 12.0f ||
+        attack < 5.0f || attack > 50.0f ||
+        release < 50.0f || release > 300.0f) {
+        return JNI_FALSE;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(wdrcUpdateMutex);
+
+        wdrcParameterVersion.fetch_add(1, std::memory_order_acq_rel);
+
+        wdrcKneePoint.store(kneePoint, std::memory_order_relaxed);
+        wdrcRatio.store(ratio, std::memory_order_relaxed);
+        wdrcMaxGain.store(maxGain, std::memory_order_relaxed);
+        wdrcAttack.store(attack, std::memory_order_relaxed);
+        wdrcRelease.store(release, std::memory_order_relaxed);
+
+        wdrcParameterVersion.fetch_add(1, std::memory_order_release);
+    }
+
+    LOG_INFO("WDRC parameters updated");
+    return JNI_TRUE;
 }

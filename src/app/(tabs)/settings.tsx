@@ -1,5 +1,6 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Slider from '@react-native-community/slider';
 import { useEffect, useState } from 'react';
 import {
   Pressable,
@@ -10,7 +11,12 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { setNoiseReductionEnabled } from '../../services/hearingAudio';
+import {
+  setNoiseReductionEnabled,
+  setWDRCEnabled,
+  setWDRCParameters,
+  type WDRCParameters,
+} from '../../services/hearingAudio';
 const COLORS = {
   background: '#0B1220',
   card: '#151F30',
@@ -27,12 +33,26 @@ export default function SettingsScreen() {
   const [noiseReduction, setNoiseReduction] = useState(false);
   const [speechEnhancement, setSpeechEnhancement] = useState(true);
   const [mode, setMode] = useState<'normal' | 'speech'>('normal');
+  const [wdrcEnabled, setWdrcEnabled] = useState(true);
 
-  const [leftConfigured, setLeftConfigured] = useState(false);
+const DEFAULT_WDRC_PARAMETERS: WDRCParameters = {
+  kneePoint: -30,
+  ratio: 2,
+  maxGain:12,
+  attack: 10,
+  release: 100,
+};
+
+const [wdrcParameters, setWdrcParameters] =
+  useState<WDRCParameters>(DEFAULT_WDRC_PARAMETERS);
+
+const [leftConfigured, setLeftConfigured] = useState(false);
   const [rightConfigured, setRightConfigured] = useState(false);
 
   useEffect(() => {
     let mounted = true;
+
+    
 
     const loadSettings = async () => {
       try {
@@ -42,13 +62,29 @@ export default function SettingsScreen() {
           const parsed = JSON.parse(saved);
 
           const savedNoiseReduction = parsed.noiseReduction ?? false;
+const savedWdrc = parsed.wdrcEnabled ?? true;
+          const savedParameters: WDRCParameters = {
+  ...DEFAULT_WDRC_PARAMETERS,
+  ...(parsed.wdrcParameters ?? {}),
+};
 
+setWdrcParameters(savedParameters);
+await setWDRCParameters(savedParameters);
 setNoiseReduction(savedNoiseReduction);
+setWdrcEnabled(savedWdrc);
 
 await setNoiseReductionEnabled(savedNoiseReduction);
-          setSpeechEnhancement(parsed.speechEnhancement ?? true);
-          setMode(parsed.mode ?? 'normal');
+await setWDRCEnabled(savedWdrc);
+
+setSpeechEnhancement(parsed.speechEnhancement ?? true);
+setMode(parsed.mode ?? 'normal');
         }
+        else if (mounted) {
+  setWdrcEnabled(true);
+  await setWDRCEnabled(true);
+  setWdrcParameters(DEFAULT_WDRC_PARAMETERS);
+await setWDRCParameters(DEFAULT_WDRC_PARAMETERS);
+}
 
         const profile = await AsyncStorage.getItem(PROFILE_KEY);
 
@@ -82,23 +118,27 @@ await setNoiseReductionEnabled(savedNoiseReduction);
   }, []);
 
   const saveSettings = async (
-    noise: boolean,
-    speech: boolean,
-    selectedMode: 'normal' | 'speech'
-  ) => {
-    try {
-      await AsyncStorage.setItem(
-        SETTINGS_KEY,
-        JSON.stringify({
-          noiseReduction: noise,
-          speechEnhancement: speech,
-          mode: selectedMode,
-        })
-      );
-    } catch (error) {
-      console.error('Error saving settings:', error);
-    }
-  };
+  noise: boolean,
+  speech: boolean,
+  selectedMode: 'normal' | 'speech',
+  wdrc: boolean,
+  wdrcParams: WDRCParameters = wdrcParameters
+) => {
+  try {
+    await AsyncStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        noiseReduction: noise,
+        speechEnhancement: speech,
+        mode: selectedMode,
+        wdrcEnabled: wdrc,
+        wdrcParameters: wdrcParams,
+      })
+    );
+  } catch (error) {
+    console.error('Error saving settings:', error);
+  }
+};
 
   const toggleNoiseReduction = async (value: boolean) => {
   try {
@@ -107,25 +147,76 @@ await setNoiseReductionEnabled(savedNoiseReduction);
     setNoiseReduction(value);
 
     await saveSettings(
-      value,
-      speechEnhancement,
-      mode
-    );
+  value,
+  speechEnhancement,
+  mode,
+  wdrcEnabled
+);
   } catch (error) {
     console.error('Noise reduction update failed:', error);
+  }
+};
+  const toggleWDRC = async (value: boolean) => {
+  try {
+    await setWDRCEnabled(value);
+
+    setWdrcEnabled(value);
+
+    await saveSettings(
+      noiseReduction,
+      speechEnhancement,
+      mode,
+      value
+    );
+  } catch (error) {
+    console.error('WDRC update failed:', error);
   }
 };
 
   const toggleSpeechEnhancement = (value: boolean) => {
     setSpeechEnhancement(value);
-    saveSettings(noiseReduction, value, mode);
+    saveSettings(noiseReduction, value, mode, wdrcEnabled);
   };
 
   const selectMode = (value: 'normal' | 'speech') => {
     setMode(value);
-    saveSettings(noiseReduction, speechEnhancement, value);
+    saveSettings(noiseReduction, speechEnhancement, value, wdrcEnabled);
+  };
+  const updateWDRCParameter = (
+  key: keyof WDRCParameters,
+  value: number
+) => {
+  const updated = {
+    ...wdrcParameters,
+    [key]: value,
   };
 
+  setWdrcParameters(updated);
+
+  setWDRCParameters(updated).catch(error => {
+    console.error('WDRC parameter update failed:', error);
+  });
+};
+
+const saveWDRCParameter = (
+  key: keyof WDRCParameters,
+  value: number
+) => {
+  const updated = {
+    ...wdrcParameters,
+    [key]: value,
+  };
+
+  setWdrcParameters(updated);
+
+  saveSettings(
+    noiseReduction,
+    speechEnhancement,
+    mode,
+    wdrcEnabled,
+    updated
+  );
+};
   const renderToggle = (
     title: string,
     description: string,
@@ -146,7 +237,42 @@ await setNoiseReductionEnabled(savedNoiseReduction);
       />
     </View>
   );
+  const renderWDRCSlider = (
+  title: string,
+  key: keyof WDRCParameters,
+  min: number,
+  max: number,
+  step: number,
+  unit: string
+) => (
+  <View style={styles.parameterContainer}>
+    <View style={styles.parameterHeader}>
+      <Text style={styles.parameterTitle}>{title}</Text>
+      <Text style={styles.parameterValue}>
+        {wdrcParameters[key].toFixed(key === 'ratio' ? 1 : 0)}
+        {unit}
+      </Text>
+    </View>
 
+    <Slider
+      style={styles.slider}
+      minimumValue={min}
+      maximumValue={max}
+      step={step}
+      value={wdrcParameters[key]}
+      onValueChange={value => updateWDRCParameter(key, value)}
+      onSlidingComplete={value => saveWDRCParameter(key, value)}
+      minimumTrackTintColor={COLORS.primary}
+      maximumTrackTintColor="#334155"
+      thumbTintColor={COLORS.primary}
+    />
+
+    <View style={styles.rangeRow}>
+      <Text style={styles.rangeText}>{min}{unit}</Text>
+      <Text style={styles.rangeText}>{max}{unit}</Text>
+    </View>
+  </View>
+);
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
@@ -169,9 +295,71 @@ await setNoiseReductionEnabled(savedNoiseReduction);
             noiseReduction,
             toggleNoiseReduction
           )}
-
+          
           <View style={styles.separator} />
+          {renderToggle(
+  'Wide Dynamic Range Compression',
+  'Automatically adjusts amplification according to incoming sound levels.',
+  wdrcEnabled,
+  toggleWDRC
+)}
+<View style={styles.separator} />
 
+<Text style={styles.parameterSectionTitle}>
+  WDRC Parameters
+</Text>
+
+{renderWDRCSlider(
+  'Knee Point',
+  'kneePoint',
+  -50,
+  -20,
+  1,
+  ' dBFS'
+)}
+
+{renderWDRCSlider(
+  'Compression Ratio',
+  'ratio',
+  1,
+  4,
+  0.1,
+  ':1'
+)}
+
+{renderWDRCSlider(
+  'Maximum Gain',
+  'maxGain',
+  0,
+  12,
+  1,
+  ' dB'
+)}
+
+{renderWDRCSlider(
+  'Attack Time',
+  'attack',
+  5,
+  50,
+  1,
+  ' ms'
+)}
+
+{renderWDRCSlider(
+  'Release Time',
+  'release',
+  50,
+  300,
+  5,
+  ' ms'
+)}
+
+<Text style={styles.infoNote}>
+  These are experimental DSP parameters, not clinically prescribed
+  hearing-aid settings. Changes are applied to the native audio engine.
+</Text>
+
+<View style={styles.separator} />
           {renderToggle(
             'Speech Enhancement',
             'Speech enhancement is a planned feature and is not connected to the audio engine yet.',
@@ -284,12 +472,12 @@ await setNoiseReductionEnabled(savedNoiseReduction);
           <Text style={styles.noticeTitle}>Prototype Information</Text>
 
           <Text style={styles.noticeText}>
-            Hearing adjustments are managed through the Hearing Profile.
-            The native audio engine applies frequency-specific audio
-            processing. Noise reduction and speech enhancement are
-            currently interface preferences only and do not modify
-            live audio.
-          </Text>
+  Hearing adjustments are managed through the Hearing Profile.
+  The native audio engine supports personalized EQ, experimental
+  Wide Dynamic Range Compression and digital peak limiting.
+  Noise reduction and speech enhancement are not currently
+  implemented in the live audio pipeline.
+</Text>
         </View>
 
         <Text style={styles.footer}>
@@ -446,4 +634,47 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     marginTop: 25,
   },
+  parameterSectionTitle: {
+  color: COLORS.text,
+  fontSize: 14,
+  fontWeight: '700',
+  marginBottom: 12,
+},
+
+parameterContainer: {
+  marginBottom: 18,
+},
+
+parameterHeader: {
+  flexDirection: 'row',
+  justifyContent: 'space-between',
+  alignItems: 'center',
+},
+
+parameterTitle: {
+  color: COLORS.text,
+  fontSize: 12,
+  fontWeight: '600',
+},
+
+parameterValue: {
+  color: COLORS.primary,
+  fontSize: 12,
+  fontWeight: '700',
+},
+
+slider: {
+  width: '100%',
+  height: 38,
+},
+
+rangeRow: {
+  flexDirection: 'row',
+  justifyContent: 'space-between',
+},
+
+rangeText: {
+  color: COLORS.secondary,
+  fontSize: 10,
+},
 });

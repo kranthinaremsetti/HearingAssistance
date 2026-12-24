@@ -3,19 +3,25 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Slider from '@react-native-community/slider';
 import { useEffect, useState } from 'react';
 import {
-    ActivityIndicator,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    View,
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-    EQ_FREQUENCIES,
-    setStereoEqGains,
+  EQ_FREQUENCIES,
+  setStereoEqGains,
 } from '../services/hearingAudio';
 
+import {
+  NAL_R_EQ_FREQUENCIES,
+  NAL_R_FREQUENCIES,
+  calculateNalRTargets,
+  convertNalRToRelativeEq,
+} from '../services/nalR';
 const COLORS = {
   background: '#0B1220',
   card: '#151F30',
@@ -36,8 +42,8 @@ type Audiogram = {
   rightEar: EarThresholds;
 };
 
-const DEFAULT_GAINS: Gains = [0, 0, 0, 0, 0, 0, 0];
-
+const DEFAULT_GAINS: Gains = [0, 0,0,0, 0, 0, 0, 0, 0];
+const NAL_R_EQ_SCALE = 0.25;
 const isValidGains = (value: unknown): value is Gains =>
   Array.isArray(value) &&
   value.length === EQ_FREQUENCIES.length &&
@@ -48,47 +54,41 @@ const isValidGains = (value: unknown): value is Gains =>
       item >= -6 &&
       item <= 6,
   );
-
-const getThreshold = (value: unknown): number | null => {
-  if (typeof value !== 'string' && typeof value !== 'number') {
-    return null;
+const migrateGains = (value: unknown): Gains | null => {
+  if (isValidGains(value)) {
+    return value;
   }
 
-  if (String(value).trim() === '') return null;
-
-  const parsed = Number(value);
-
-  if (!Number.isFinite(parsed) || parsed < -10 || parsed > 120) {
-    return null;
+  if (
+    Array.isArray(value) &&
+    value.length === 7 &&
+    value.every(
+      item =>
+        typeof item === 'number' &&
+        Number.isFinite(item) &&
+        item >= -6 &&
+        item <= 6,
+    )
+  ) {
+    return [
+      value[0],
+      value[1],
+      value[2],
+      0,
+      value[3],
+      0,
+      value[4],
+      value[5],
+      value[6],
+    ];
   }
 
-  return parsed;
+  return null;
 };
 
 // Experimental prototype mapping only.
 // This is NOT NAL-NL2, DSL, or a clinically validated prescription.
-const calculateExperimentalGains = (
-  thresholds: EarThresholds,
-): Gains | null => {
-  const gains: Gains = [];
 
-  for (const frequency of EQ_FREQUENCIES) {
-    const threshold = getThreshold(thresholds[String(frequency)]);
-
-    if (threshold === null) {
-      return null;
-    }
-
-    const experimentalGain = Math.max(
-      0,
-      Math.min(6, (threshold - 20) * 0.08),
-    );
-
-    gains.push(Math.round(experimentalGain * 2) / 2);
-  }
-
-  return gains;
-};
 
 const formatFrequency = (frequency: number) =>
   frequency >= 1000
@@ -103,6 +103,7 @@ export default function HearingProfileScreen() {
   const [rightGains, setRightGains] = useState<Gains>([
     ...DEFAULT_GAINS,
   ]);
+  const [basedOnAudiogram, setBasedOnAudiogram] = useState(false);
   const [selectedEar, setSelectedEar] = useState<'left' | 'right'>('left');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -110,9 +111,24 @@ export default function HearingProfileScreen() {
   const [generating, setGenerating] = useState(false);
   const [message, setMessage] = useState('');
   const [profileExists, setProfileExists] = useState(false);
-  const [generatedFromAudiogram, setGeneratedFromAudiogram] =
-    useState(false);
+    const [nalRLeftTargets, setNalRLeftTargets] =
+    useState<Record<number, number> | null>(null);
 
+  const [nalRRightTargets, setNalRRightTargets] =
+    useState<Record<number, number> | null>(null);
+
+  const [nalRCorrectionFactor, setNalRCorrectionFactor] =
+    useState<number | null>(null);
+  const [nalRLeftCorrectionFactor, setNalRLeftCorrectionFactor] =
+  useState<number | null>(null);
+
+const [nalRRightCorrectionFactor, setNalRRightCorrectionFactor] =
+  useState<number | null>(null);
+  const [nalRLeftEq, setNalRLeftEq] =
+  useState<Record<number, number> | null>(null);
+
+const [nalRRightEq, setNalRRightEq] =
+  useState<Record<number, number> | null>(null);
   useEffect(() => {
     let mounted = true;
 
@@ -134,20 +150,31 @@ export default function HearingProfileScreen() {
         }
 
         if (savedFitting) {
-          const parsed = JSON.parse(savedFitting);
+  const parsed = JSON.parse(savedFitting);
 
-          if (
-            isValidGains(parsed.leftGains) &&
-            isValidGains(parsed.rightGains)
-          ) {
-            setLeftGains(parsed.leftGains);
-            setRightGains(parsed.rightGains);
-            setProfileExists(true);
-            setGeneratedFromAudiogram(
-              parsed.basedOnAudiogram === true,
-            );
-          }
-        }
+  const migratedLeft = migrateGains(parsed.leftGains);
+  const migratedRight = migrateGains(parsed.rightGains);
+
+  if (migratedLeft && migratedRight) {
+    setLeftGains(migratedLeft);
+    setRightGains(migratedRight);
+    setProfileExists(true);
+
+    if (
+      parsed.leftGains.length === 7 ||
+      parsed.rightGains.length === 7
+    ) {
+      await AsyncStorage.setItem(
+        FITTING_KEY,
+        JSON.stringify({
+          ...parsed,
+          leftGains: migratedLeft,
+          rightGains: migratedRight,
+        }),
+      );
+    }
+  }
+}
       } catch (error) {
         console.error('Unable to load hearing profile:', error);
 
@@ -178,51 +205,90 @@ export default function HearingProfileScreen() {
         previous.map((gain, i) => (i === index ? rounded : gain)),
       );
     }
-
+    setBasedOnAudiogram(false);
     setProfileExists(false);
     setMessage('Adjustment changed. Save the profile before applying it.');
   };
 
   const generateFromAudiogram = () => {
-    if (!audiogram) {
-      setMessage('Save an audiogram before generating adjustments.');
+  if (!audiogram) {
+    setMessage('Save an audiogram before calculating NAL-R targets.');
+    return;
+  }
+
+  try {
+    setGenerating(true);
+    setMessage('');
+
+    const leftResult = calculateNalRTargets(audiogram.leftEar);
+    const rightResult = calculateNalRTargets(audiogram.rightEar);
+    
+    if (!leftResult || !rightResult) {
+      setMessage(
+        'Complete all nine audiogram frequencies for both ears and save the audiogram again.',
+      );
       return;
     }
 
-    try {
-      setGenerating(true);
-      setMessage('');
+    const leftEq = convertNalRToRelativeEq(leftResult.targets);
+const rightEq = convertNalRToRelativeEq(rightResult.targets);
 
-      const calculatedLeft = calculateExperimentalGains(
-        audiogram.leftEar,
-      );
+if (!leftEq || !rightEq) {
+  setMessage('Could not convert NAL-R targets into relative EQ values.');
+  return;
+}
 
-      const calculatedRight = calculateExperimentalGains(
-        audiogram.rightEar,
-      );
+setNalRLeftEq(leftEq);
+setNalRRightEq(rightEq);
+    setNalRLeftTargets(leftResult.targets);
+    setNalRRightTargets(rightResult.targets);
 
-      if (!calculatedLeft || !calculatedRight) {
-        setMessage(
-          'Some audiogram values are missing or invalid. Complete all seven frequencies for both ears and save the audiogram again.',
-        );
-        return;
-      }
+    setNalRLeftCorrectionFactor(leftResult.correctionFactor);
+    setNalRRightCorrectionFactor(rightResult.correctionFactor);
 
-      setLeftGains(calculatedLeft);
-      setRightGains(calculatedRight);
-      setGeneratedFromAudiogram(true);
-      setProfileExists(false);
+    setMessage(
+      'NAL-R REIG targets calculated successfully for both ears.',
+    );
+  } catch (error) {
+    console.error('Unable to calculate NAL-R targets:', error);
+    setMessage('Could not calculate NAL-R targets.');
+  } finally {
+    setGenerating(false);
+  }
+};
 
-      setMessage(
-        'Experimental adjustments generated for both ears. Review the values, then save your profile before applying it.',
-      );
-    } catch (error) {
-      console.error('Unable to generate adjustments:', error);
-      setMessage('Could not generate adjustments from the audiogram.');
-    } finally {
-      setGenerating(false);
-    }
+  const useNalRDerivedEq = () => {
+  if (!nalRLeftEq || !nalRRightEq) {
+    setMessage('Calculate NAL-R targets first.');
+    return;
+  }
+
+  const convertToEngineGains = (values: Record<number, number>): Gains => {
+    return EQ_FREQUENCIES.map(frequency => {
+      const relativeValue = values[frequency];
+
+      const scaledValue = relativeValue * NAL_R_EQ_SCALE;
+
+      const limitedValue = Math.max(-12, Math.min(12, scaledValue));
+
+      return Math.round(limitedValue * 2) / 2;
+    });
   };
+
+  const nextLeftGains = convertToEngineGains(nalRLeftEq);
+  const nextRightGains = convertToEngineGains(nalRRightEq);
+
+  setLeftGains(nextLeftGains);
+  setRightGains(nextRightGains);
+
+  setBasedOnAudiogram(true);
+  
+  setProfileExists(false);
+
+  setMessage(
+    'NAL-R-derived experimental EQ loaded for both ears. Save the profile before applying it.',
+  );
+};
 
   const saveProfile = async () => {
     if (!audiogram) {
@@ -237,7 +303,7 @@ export default function HearingProfileScreen() {
       const fittingProfile = {
         leftGains,
         rightGains,
-        basedOnAudiogram: generatedFromAudiogram,
+        basedOnAudiogram,
         updatedAt: new Date().toISOString(),
       };
 
@@ -290,7 +356,7 @@ export default function HearingProfileScreen() {
     } else {
       setRightGains([...DEFAULT_GAINS]);
     }
-
+    setBasedOnAudiogram(false);
     setProfileExists(false);
     setMessage('Selected ear reset. Save the profile to keep this change.');
   };
@@ -349,7 +415,7 @@ export default function HearingProfileScreen() {
                 <Text style={styles.thresholdHeading}>Threshold</Text>
               </View>
 
-              {EQ_FREQUENCIES.map(frequency => {
+              {NAL_R_FREQUENCIES.map(frequency => {
                 const value =
                   currentThresholds?.[String(frequency)] ?? '--';
 
@@ -375,38 +441,141 @@ export default function HearingProfileScreen() {
         </View>
 
         <View style={styles.generateCard}>
-          <Text style={styles.sectionTitle}>
-            Audiogram-based adjustments
-          </Text>
+  <Text style={styles.sectionTitle}>
+    NAL-R prescription calculation
+  </Text>
 
-          <Text style={styles.infoText}>
-            Generate separate experimental EQ targets from the saved
-            thresholds for your left and right ears. The prototype
-            mapping is limited to 0 to +6 dB and is not a clinical
-            hearing-aid prescription.
-          </Text>
+  <Text style={styles.infoText}>
+    Calculate frequency-specific Real-Ear Insertion Gain (REIG)
+    targets from the saved audiogram using the NAL-R formula.
+    Results are calculated separately for each ear.
+  </Text>
 
-          <Pressable
-            style={[
-              styles.generateButton,
-              (!audiogram || generating) && styles.disabledButton,
-            ]}
-            disabled={!audiogram || generating}
-            onPress={generateFromAudiogram}
-          >
-            <Text style={styles.generateButtonText}>
-              {generating
-                ? 'Generating...'
-                : 'Generate Adjustments from Audiogram'}
-            </Text>
-          </Pressable>
+  <Pressable
+    style={[
+      styles.generateButton,
+      (!audiogram || generating) && styles.disabledButton,
+    ]}
+    disabled={!audiogram || generating}
+    onPress={generateFromAudiogram}
+  >
+    <Text style={styles.generateButtonText}>
+      {generating ? 'Calculating...' : 'Calculate NAL-R Targets'}
+    </Text>
+  </Pressable>
 
-          {generatedFromAudiogram && (
-            <Text style={styles.successText}>
-              Adjustments generated from audiogram data
-            </Text>
-          )}
-        </View>
+  {nalRLeftCorrectionFactor !== null &&
+  nalRRightCorrectionFactor !== null && (
+    <>
+      <Text style={styles.successText}>
+        Left ear correction factor X: {nalRLeftCorrectionFactor.toFixed(1)} dB
+      </Text>
+
+      <Text style={styles.successText}>
+        Right ear correction factor X: {nalRRightCorrectionFactor.toFixed(1)} dB
+      </Text>
+    </>
+  )}
+</View>
+
+
+        {nalRLeftTargets && nalRRightTargets && (
+  <View style={styles.resultsCard}>
+    <Text style={styles.sectionTitle}>
+      NAL-R REIG targets
+    </Text>
+
+    <Text style={styles.infoText}>
+      Calculated prescription targets in dB REIG. These values
+      are not the digital EQ gains applied to your earbuds.
+    </Text>
+
+    <View style={styles.thresholdHeader}>
+      <Text style={styles.thresholdHeading}>Frequency</Text>
+      <Text style={styles.thresholdHeading}>Left</Text>
+      <Text style={styles.thresholdHeading}>Right</Text>
+    </View>
+
+    {NAL_R_FREQUENCIES.map(frequency => (
+      <View key={frequency} style={styles.resultRow}>
+        <Text style={styles.frequencyText}>
+          {formatFrequency(frequency)}
+        </Text>
+
+        <Text style={styles.resultValue}>
+          {nalRLeftTargets[frequency].toFixed(1)} dB
+        </Text>
+
+        <Text style={styles.resultValue}>
+          {nalRRightTargets[frequency].toFixed(1)} dB
+        </Text>
+      </View>
+    ))}
+
+    <Text style={styles.warningText}>
+  The conventional NAL-R frequency set includes frequencies
+  through 6000 Hz, including 1500 Hz and 3000 Hz.
+  The 8000 Hz value is an extension. REIG targets are not
+  direct digital EQ gains and require appropriate acoustic
+  calibration before clinical interpretation.
+</Text>
+  </View>
+)}
+        
+        {nalRLeftEq && nalRRightEq && (
+  <View style={styles.resultsCard}>
+    <Text style={styles.sectionTitle}>
+      Experimental relative EQ response
+    </Text>
+
+    <Text style={styles.infoText}>
+      Relative frequency differences calculated using
+      the 1000 Hz REIG target as the reference (0 dB).
+      These are experimental spectral-shape values,
+      not calibrated hearing-aid gains.
+    </Text>
+
+    <View style={styles.thresholdHeader}>
+      <Text style={styles.thresholdHeading}>Frequency</Text>
+      <Text style={styles.thresholdHeading}>Left</Text>
+      <Text style={styles.thresholdHeading}>Right</Text>
+    </View>
+
+    {NAL_R_EQ_FREQUENCIES.map(frequency => (
+      <View key={frequency} style={styles.resultRow}>
+        <Text style={styles.frequencyText}>
+          {formatFrequency(frequency)}
+        </Text>
+
+        <Text style={styles.resultValue}>
+          {nalRLeftEq[frequency] > 0 ? '+' : ''}
+          {nalRLeftEq[frequency].toFixed(1)} dB
+        </Text>
+
+        <Text style={styles.resultValue}>
+          {nalRRightEq[frequency] > 0 ? '+' : ''}
+          {nalRRightEq[frequency].toFixed(1)} dB
+        </Text>
+      </View>
+    ))}
+
+    <Pressable
+  style={styles.generateButton}
+  onPress={useNalRDerivedEq}
+>
+  <Text style={styles.generateButtonText}>
+    Use NAL-R-derived EQ
+  </Text>
+</Pressable>
+
+    <Text style={styles.warningText}>
+      These values have not yet been applied to the audio engine.
+      Acoustic calibration is required to establish actual
+      ear-level amplification.
+    </Text>
+  </View>
+)}
+
 
         <View style={styles.sectionCard}>
           <Text style={styles.sectionTitle}>
@@ -414,7 +583,7 @@ export default function HearingProfileScreen() {
           </Text>
 
           <Text style={styles.infoText}>
-            Review the seven EQ targets for each ear. You can also
+            Review the nine EQ targets for each ear. You can also
             adjust them manually.
           </Text>
 
@@ -468,8 +637,8 @@ export default function HearingProfileScreen() {
               </View>
 
               <Slider
-                minimumValue={-6}
-                maximumValue={6}
+                minimumValue={-12}
+                maximumValue={12}
                 step={0.5}
                 value={currentGains[index]}
                 minimumTrackTintColor={COLORS.primary}
@@ -479,9 +648,9 @@ export default function HearingProfileScreen() {
               />
 
               <View style={styles.sliderLabels}>
-                <Text style={styles.sliderLabel}>-6 dB</Text>
+                <Text style={styles.sliderLabel}>-12 dB</Text>
                 <Text style={styles.sliderLabel}>0 dB</Text>
-                <Text style={styles.sliderLabel}>+6 dB</Text>
+                <Text style={styles.sliderLabel}>+12 dB</Text>
               </View>
             </View>
           ))}
@@ -537,14 +706,13 @@ export default function HearingProfileScreen() {
           </Text>
 
           <Text style={styles.warningText}>
-            These controls are experimental tone adjustments, not a
-            clinically prescribed hearing-aid fitting. Audiogram
-            thresholds in dB HL cannot be directly converted into
-            equalizer gain in dB. This prototype uses an arbitrary
-            bounded mapping for demonstration only. It does not
-            implement NAL-NL2 or DSL. Use audiologist guidance and
-            keep playback at a comfortable, low volume.
-          </Text>
+  NAL-R REIG targets are not equivalent to digital equalizer
+  gains. The relationship between these targets and the actual
+  sound delivered by your TWS earbuds must be established
+  through acoustic calibration. The current manual EQ controls
+  are experimental and are not a clinically validated hearing-aid
+  fitting. This prototype is not a certified medical device.
+</Text>
         </View>
 
         <Pressable
