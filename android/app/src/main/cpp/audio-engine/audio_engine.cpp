@@ -10,7 +10,7 @@
 #include <android/log.h>
 #include <thread>
 #include <chrono>
-
+#include "rnnoise.h"
 #define LOG_TAG "HearingAssistAudio"
 
 #define LOG_INFO(...) \
@@ -56,9 +56,174 @@ static_assert(
 );
 
 static float audioBuffer[BUFFER_SIZE]{};
+static float processedAudioBuffer[BUFFER_SIZE];
+
+static std::atomic<uint32_t> processedReadIndex{0};
+static std::atomic<uint32_t> processedWriteIndex{0};
+static std::atomic<uint32_t> rawWorkerReadIndex{0};
+static std::atomic<bool> noiseReductionEnabled{false};
+static std::atomic<bool> noiseWorkerRunning{false};
+
+static constexpr uint32_t RNNOISE_FRAME_SIZE = 480;
+
+static_assert(
+    RNNOISE_FRAME_SIZE < BUFFER_SIZE,
+    "RNNoise frame must fit inside the audio buffer"
+);
+
+static DenoiseState* rnnoiseState = nullptr;
+
+static std::thread noiseWorkerThread;
 
 static std::atomic<uint32_t> writeIndex{0};
 static std::atomic<uint32_t> readIndex{0};
+static void noiseWorkerLoop() {
+    float inputFrame[RNNOISE_FRAME_SIZE];
+    float outputFrame[RNNOISE_FRAME_SIZE];
+
+    while (noiseWorkerRunning.load(std::memory_order_acquire)) {
+        uint32_t rawRead =
+            rawWorkerReadIndex.load(std::memory_order_relaxed);
+
+        uint32_t rawWrite =
+            writeIndex.load(std::memory_order_acquire);
+
+        uint32_t rawAvailable = rawWrite - rawRead;
+
+        uint32_t processedRead =
+            processedReadIndex.load(std::memory_order_acquire);
+
+        uint32_t processedWrite =
+            processedWriteIndex.load(std::memory_order_relaxed);
+
+        uint32_t processedAvailable =
+            BUFFER_SIZE - (processedWrite - processedRead);
+
+        if (rawAvailable < RNNOISE_FRAME_SIZE ||
+            processedAvailable < RNNOISE_FRAME_SIZE) {
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(1)
+            );
+            continue;
+        }
+
+        for (uint32_t i = 0; i < RNNOISE_FRAME_SIZE; ++i) {
+            inputFrame[i] =
+                audioBuffer[(rawRead + i) & BUFFER_MASK];
+        }
+
+        
+if (noiseReductionEnabled.load(std::memory_order_relaxed) &&
+    rnnoiseState != nullptr) {
+
+    for (uint32_t i = 0; i < RNNOISE_FRAME_SIZE; ++i) {
+        inputFrame[i] *= 32768.0f;
+    }
+
+    rnnoise_process_frame(
+        rnnoiseState,
+        outputFrame,
+        inputFrame
+    );
+
+    for (uint32_t i = 0; i < RNNOISE_FRAME_SIZE; ++i) {
+        float original = inputFrame[i] / 32768.0f;
+        float denoised = outputFrame[i] / 32768.0f;
+
+        outputFrame[i] = (0.75f * denoised) + (0.25f * original);
+    }
+
+} else {
+    std::copy(
+        inputFrame,
+        inputFrame + RNNOISE_FRAME_SIZE,
+        outputFrame
+    );
+}
+
+
+        for (uint32_t i = 0; i < RNNOISE_FRAME_SIZE; ++i) {
+            processedAudioBuffer[
+                (processedWrite + i) & BUFFER_MASK
+            ] = outputFrame[i];
+        }
+
+        rawWorkerReadIndex.store(
+            rawRead + RNNOISE_FRAME_SIZE,
+            std::memory_order_release
+        );
+
+        processedWriteIndex.store(
+            processedWrite + RNNOISE_FRAME_SIZE,
+            std::memory_order_release
+        );
+    }
+}
+
+static bool startNoiseWorker() {
+    if (rnnoise_get_frame_size() != RNNOISE_FRAME_SIZE) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            LOG_TAG,
+            "Unexpected RNNoise frame size"
+        );
+        return false;
+    }
+
+    rnnoiseState = rnnoise_create(nullptr);
+
+    if (rnnoiseState == nullptr) {
+        __android_log_print(
+            ANDROID_LOG_ERROR,
+            LOG_TAG,
+            "Failed to create RNNoise state"
+        );
+        return false;
+    }
+
+    noiseWorkerRunning.store(
+        true,
+        std::memory_order_release
+    );
+
+    noiseWorkerThread = std::thread(noiseWorkerLoop);
+
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        LOG_TAG,
+        "RNNoise worker started"
+    );
+
+    return true;
+}
+
+
+static void stopNoiseWorker() {
+    noiseWorkerRunning.store(
+        false,
+        std::memory_order_release
+    );
+
+    if (noiseWorkerThread.joinable()) {
+        noiseWorkerThread.join();
+    }
+
+    if (rnnoiseState != nullptr) {
+        rnnoise_destroy(rnnoiseState);
+        rnnoiseState = nullptr;
+    }
+
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        LOG_TAG,
+        "RNNoise worker stopped"
+    );
+}
+
+static_assert(
+    SAMPLE_RATE == 48000,
+    "RNNoise requires a 48 kHz sample rate"
+);
 
 static std::atomic<uint64_t> inputDroppedFrames{0};
 static std::atomic<uint64_t> outputUnderrunFrames{0};
@@ -502,9 +667,9 @@ public:
                 std::memory_order_relaxed
             );
 
-            uint32_t read = readIndex.load(
-                std::memory_order_acquire
-            );
+            uint32_t read = rawWorkerReadIndex.load(
+    std::memory_order_acquire
+);
 
             uint32_t available = BUFFER_SIZE - (write - read);
 
@@ -557,13 +722,13 @@ public:
         } else {
             applyPendingEqChanges();
             applyPendingWdrcParameters();
-            uint32_t read = readIndex.load(
-                std::memory_order_relaxed
-            );
+            uint32_t read = processedReadIndex.load(
+    std::memory_order_relaxed
+);
 
-            uint32_t write = writeIndex.load(
-                std::memory_order_acquire
-            );
+uint32_t write = processedWriteIndex.load(
+    std::memory_order_acquire
+);
 
             uint32_t available = write - read;
 
@@ -599,7 +764,7 @@ public:
 
             for (uint32_t i = 0; i < framesToRead; ++i) {
                 float inputSample =
-                    audioBuffer[(read + i) & BUFFER_MASK];
+    processedAudioBuffer[(read + i) & BUFFER_MASK];
 
                 float leftSample = inputSample;
                 float rightSample = inputSample;
@@ -633,7 +798,7 @@ samples[i * 2 + 1] =
                 samples[i * 2 + 1] = 0.0f;
             }
 
-            readIndex.store(
+            processedReadIndex.store(
                 read + framesToRead,
                 std::memory_order_release
             );
@@ -662,10 +827,15 @@ static void closeStreams() {
         outputStream.reset();
     }
 
-    writeIndex.store(0);
-    readIndex.store(0);
-}
+    stopNoiseWorker();
 
+    writeIndex.store(0, std::memory_order_relaxed);
+    readIndex.store(0, std::memory_order_relaxed);
+
+    rawWorkerReadIndex.store(0, std::memory_order_relaxed);
+    processedReadIndex.store(0, std::memory_order_relaxed);
+    processedWriteIndex.store(0, std::memory_order_relaxed);
+}
 static std::atomic<bool> audioStreamError{false};
 
 class AudioErrorCallback : public oboe::AudioStreamErrorCallback {
@@ -698,7 +868,6 @@ public:
 
 static std::shared_ptr<AudioErrorCallback> audioErrorCallback =
     std::make_shared<AudioErrorCallback>();
-
 extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
@@ -715,6 +884,10 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     readIndex.store(0, std::memory_order_relaxed);
     writeIndex.store(0, std::memory_order_relaxed);
+
+    rawWorkerReadIndex.store(0, std::memory_order_relaxed);
+    processedReadIndex.store(0, std::memory_order_relaxed);
+    processedWriteIndex.store(0, std::memory_order_relaxed);
 
     configureEqualizer();
 
@@ -785,6 +958,11 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
         return JNI_FALSE;
     }
 
+    if (!startNoiseWorker()) {
+        closeStreams();
+        return JNI_FALSE;
+    }
+
     result = inputStream->requestStart();
 
     if (result != oboe::Result::OK) {
@@ -794,12 +972,12 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     bool bufferReady = false;
 
-    for (int i = 0; i < 100; ++i) {
+    for (int i = 0; i < 200; ++i) {
         uint32_t write =
-            writeIndex.load(std::memory_order_acquire);
+            processedWriteIndex.load(std::memory_order_acquire);
 
         uint32_t read =
-            readIndex.load(std::memory_order_acquire);
+            processedReadIndex.load(std::memory_order_acquire);
 
         if (write - read >= 960) {
             bufferReady = true;
@@ -812,6 +990,7 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
     }
 
     if (!bufferReady) {
+        LOG_INFO("RNNoise startup timed out: processed buffer not ready");
         closeStreams();
         return JNI_FALSE;
     }
@@ -828,7 +1007,6 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     return JNI_TRUE;
 }
-
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStop(
@@ -920,11 +1098,18 @@ JNIEXPORT void JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetNoiseReductionEnabled(
     JNIEnv*,
     jobject,
-    jboolean
+    jboolean enabled
 ) {
-    LOG_INFO("Noise Reduction temporarily disabled");
-}
+    noiseReductionEnabled.store(
+        enabled == JNI_TRUE,
+        std::memory_order_relaxed
+    );
 
+    LOG_INFO(
+        "Noise Reduction: %s",
+        enabled == JNI_TRUE ? "ENABLED" : "DISABLED"
+    );
+}
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetWDRCEnabled(

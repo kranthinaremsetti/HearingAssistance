@@ -1,0 +1,3 @@
+[submodule "android/app/src/main/cpp/audio-engine/third_party/rnnoise"]
+	path = android/app/src/main/cpp/audio-engine/third_party/rnnoise
+	url = https://github.com/xiph/rnnoise.git
