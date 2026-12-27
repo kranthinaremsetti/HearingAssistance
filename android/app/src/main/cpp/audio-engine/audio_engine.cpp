@@ -349,12 +349,17 @@ public:
 
         float gainDb = maxGainDb;
 
-        if (inputDb > kneePointDb) {
-            float excessLevel = inputDb - kneePointDb;
+if (inputDb > kneePointDb) {
+    float excessLevel = inputDb - kneePointDb;
 
-            gainDb -= excessLevel *
-                (1.0f - 1.0f / compressionRatio);
-        }
+    float compressedLevel =
+        excessLevel / compressionRatio;
+
+    gainDb = maxGainDb -
+        (excessLevel - compressedLevel);
+}
+
+gainDb = std::clamp(gainDb, 0.0f, maxGainDb);
 
         gainDb = std::max(0.0f, gainDb);
 
@@ -459,11 +464,11 @@ static const float EQ_FREQUENCIES[EQ_BAND_COUNT] = {
 };
 
 static std::atomic<float> requestedLeftGains[EQ_BAND_COUNT] = {
-    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
 
 static std::atomic<float> requestedRightGains[EQ_BAND_COUNT] = {
-    0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
+    0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
 };
 static std::atomic<uint32_t> requestedGainVersion{0};
 static uint32_t appliedGainVersion = 0;
@@ -479,7 +484,7 @@ static WDRCProcessor rightWDRC;
 
 static std::atomic<float> wdrcKneePoint{-30.0f};
 static std::atomic<float> wdrcRatio{2.0f};
-static std::atomic<float> wdrcMaxGain{6.0f};
+static std::atomic<float> wdrcMaxGain{12.0f};
 static std::atomic<float> wdrcAttack{10.0f};
 static std::atomic<float> wdrcRelease{100.0f};
 static std::mutex wdrcUpdateMutex;
@@ -872,15 +877,22 @@ extern "C"
 JNIEXPORT jboolean JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
     JNIEnv*,
-    jobject
+    jobject,
+    jint deviceId
 ) {
     std::lock_guard<std::mutex> lock(engineMutex);
 
-    if (inputStream && outputStream) {
-        return JNI_TRUE;
-    }
+    if (
+    inputStream &&
+    outputStream &&
+    !audioStreamError.load(std::memory_order_acquire)
+) {
+    return JNI_TRUE;
+}
 
-    closeStreams();
+closeStreams();
+
+audioStreamError.store(false, std::memory_order_release);
 
     readIndex.store(0, std::memory_order_relaxed);
     writeIndex.store(0, std::memory_order_relaxed);
@@ -907,6 +919,7 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
     oboe::AudioStreamBuilder outputBuilder;
 
     outputBuilder.setDirection(oboe::Direction::Output);
+    outputBuilder.setDeviceId(deviceId);
     outputBuilder.setPerformanceMode(
         oboe::PerformanceMode::LowLatency
     );
@@ -921,11 +934,28 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     oboe::Result result = outputBuilder.openStream(outputStream);
 
-    if (result != oboe::Result::OK) {
-        closeStreams();
-        return JNI_FALSE;
-    }
+if (result != oboe::Result::OK) {
+    LOG_INFO("Failed to open selected output device: %d",
+             static_cast<int>(result));
+    closeStreams();
+    return JNI_FALSE;
+}
 
+if (outputStream->getDeviceId() != deviceId) {
+    LOG_INFO(
+        "OUTPUT DEVICE MISMATCH | Requested=%d | Actual=%d",
+        deviceId,
+        outputStream->getDeviceId()
+    );
+
+    closeStreams();
+    return JNI_FALSE;
+}
+
+LOG_INFO(
+    "OUTPUT DEVICE VERIFIED | DeviceId=%d",
+    outputStream->getDeviceId()
+);
     oboe::AudioStreamBuilder inputBuilder;
 
     inputBuilder.setDirection(oboe::Direction::Input);
@@ -997,10 +1027,16 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStart(
 
     result = outputStream->requestStart();
 
-    if (result != oboe::Result::OK) {
-        closeStreams();
-        return JNI_FALSE;
-    }
+if (result != oboe::Result::OK) {
+    closeStreams();
+    return JNI_FALSE;
+}
+
+if (audioStreamError.load(std::memory_order_acquire)) {
+    LOG_INFO("Audio stream error detected during startup");
+    closeStreams();
+    return JNI_FALSE;
+}
 
     logStreamInfo("INPUT", inputStream);
     logStreamInfo("OUTPUT", outputStream);
@@ -1091,8 +1127,7 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetStereoEqGai
     return JNI_TRUE;
 }
 
-// Temporary compatibility stub.
-// Noise reduction is disabled until the RNNoise pipeline is redesigned.
+// Enables or disables RNNoise processing in the background worker.
 extern "C"
 JNIEXPORT void JNICALL
 Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeSetNoiseReductionEnabled(

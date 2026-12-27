@@ -27,9 +27,14 @@ export type WDRCParameters = {
   attack: number;
   release: number;
 };
+export type OutputDevice = {
+  id: number;
+  name: string;
+  type: string;
+};
 const validateGains = (gains: EqGains): void => {
-  if (gains.length !== EQ_BAND_COUNT) {
-    throw new Error('Exactly seven EQ gain values are required.');
+  if (!Array.isArray(gains) || gains.length !== EQ_BAND_COUNT) {
+    throw new Error('Exactly nine EQ gain values are required.');
   }
 
   const valid = gains.every(
@@ -40,7 +45,7 @@ const validateGains = (gains: EqGains): void => {
   );
 
   if (!valid) {
-    throw new Error('EQ gains must be between -6 dB and +6 dB.');
+    throw new Error('EQ gains must be between -12 dB and +12 dB.');
   }
 };
 
@@ -112,13 +117,16 @@ export const setWDRCParameters = async (
 
   const { kneePoint, ratio, maxGain, attack, release } = params;
 
-  if (
-    kneePoint < -50 || kneePoint > -20 ||
-    ratio < 1 || ratio > 4 ||
-    maxGain < 0 || maxGain > 12 ||
-    attack < 5 || attack > 50 ||
-    release < 50 || release > 300
-  ) {
+  const values = [kneePoint, ratio, maxGain, attack, release];
+
+if (
+  !values.every(Number.isFinite) ||
+  kneePoint < -50 || kneePoint > -20 ||
+  ratio < 1 || ratio > 4 ||
+  maxGain < 0 || maxGain > 12 ||
+  attack < 5 || attack > 50 ||
+  release < 50 || release > 300
+) {
     throw new Error('WDRC parameters are outside allowed ranges.');
   }
 
@@ -129,4 +137,8 @@ export const setWDRCParameters = async (
     attack,
     release,
   );
+};
+export const getOutputDevice = async (): Promise<OutputDevice | null> => {
+  checkModule();
+  return await HearingAudio.getOutputDevice();
 };

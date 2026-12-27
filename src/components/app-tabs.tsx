@@ -23,14 +23,6 @@ export default function AppTabs() {
         />
       </NativeTabs.Trigger>
 
-      <NativeTabs.Trigger name="audio-test">
-        <NativeTabs.Trigger.Label>Audio Test</NativeTabs.Trigger.Label>
-        <NativeTabs.Trigger.Icon
-          sf="mic.fill"
-          md="mic"
-        />
-      </NativeTabs.Trigger>
-
       <NativeTabs.Trigger name="settings">
         <NativeTabs.Trigger.Label>Settings</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon

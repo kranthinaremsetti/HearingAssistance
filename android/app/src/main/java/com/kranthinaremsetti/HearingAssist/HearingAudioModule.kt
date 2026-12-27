@@ -8,7 +8,10 @@ import com.facebook.react.bridge.ReadableType
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 class HearingAudioModule(
     private val context: ReactApplicationContext
 ) : ReactContextBaseJavaModule(context) {
@@ -23,9 +26,51 @@ class HearingAudioModule(
         private const val MAX_GAIN = 12.0f
     }
 
+    private val audioManager =
+    context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+private fun getSupportedOutputDevice(): AudioDeviceInfo? {
+    val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+
+    return devices.firstOrNull { device ->
+        when (device.type) {
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE -> true
+
+            else -> {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+        }
+    }
+}
+
+    @ReactMethod
+fun getOutputDevice(promise: Promise) {
+    try {
+        val device = getSupportedOutputDevice()
+
+        if (device == null) {
+            promise.resolve(null)
+        } else {
+            val result = com.facebook.react.bridge.Arguments.createMap()
+            result.putString("name", device.productName.toString())
+            result.putString("type", device.type.toString())
+            result.putInt("id", device.id)
+            promise.resolve(result)
+        }
+    } catch (e: Exception) {
+        promise.reject("DEVICE_DETECTION_ERROR", e.message, e)
+    }
+}
+
     override fun getName() = "HearingAudio"
 
-    private external fun nativeStart(): Boolean
+    private external fun nativeStart(deviceId: Int): Boolean
     private external fun nativeStop()
     private external fun nativeSetEqGains(gains: FloatArray): Boolean
     private external fun nativeHasError(): Boolean
@@ -62,7 +107,10 @@ fun setWDRCParameters(
     promise: Promise
 ) {
     try {
+        val values = listOf(kneePoint, ratio, maxGain, attack, release)
+
         val valid =
+            values.all { it.isFinite() } &&
             kneePoint in -50.0..-20.0 &&
             ratio in 1.0..4.0 &&
             maxGain in 0.0..12.0 &&
@@ -115,7 +163,18 @@ fun setWDRCEnabled(enabled: Boolean, promise: Promise) {
 }
 
     @ReactMethod
-    fun start(promise: Promise) {
+fun start(promise: Promise) {
+    try {
+        val outputDevice = getSupportedOutputDevice()
+
+        if (outputDevice == null) {
+            promise.reject(
+                "NO_OUTPUT_DEVICE",
+                "Connect Bluetooth, wired or USB-C earphones before starting hearing assistance."
+            )
+            return
+        }
+
         if (context.checkSelfPermission(
                 android.Manifest.permission.RECORD_AUDIO
             ) != PackageManager.PERMISSION_GRANTED
@@ -127,19 +186,20 @@ fun setWDRCEnabled(enabled: Boolean, promise: Promise) {
             return
         }
 
-        try {
-            if (nativeStart()) {
-                promise.resolve("Audio engine started")
-            } else {
-                promise.reject(
-                    "AUDIO_START_FAILED",
-                    "Could not open audio streams. Check audio device compatibility."
-                )
-            }
-        } catch (e: Exception) {
-            promise.reject("AUDIO_ERROR", e.message, e)
+        if (nativeStart(outputDevice.id)) {
+            promise.resolve(
+                "Audio engine started using ${outputDevice.productName}"
+            )
+        } else {
+            promise.reject(
+                "AUDIO_START_FAILED",
+                "Could not open audio streams. Check audio device compatibility."
+            )
         }
+    } catch (e: Exception) {
+        promise.reject("AUDIO_ERROR", e.message, e)
     }
+}
 
     @ReactMethod
     fun stop(promise: Promise) {

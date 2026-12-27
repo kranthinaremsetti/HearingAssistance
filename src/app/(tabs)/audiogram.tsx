@@ -1,6 +1,7 @@
 
+import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Link } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   Alert,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+
 const COLORS = {
   background: '#0B1220',
   card: '#151F30',
@@ -23,10 +25,10 @@ const COLORS = {
   right: '#EF777D',
 };
 
-const FREQUENCIES = [250, 500, 1000, 1500 , 2000,3000, 4000, 6000, 8000];
-const GRAPH_VALUES = [-10, 0, 20, 30 , 40, 60, 80, 100, 120];
+const FREQUENCIES = [250, 500, 1000, 1500, 2000, 3000, 4000, 6000, 8000];
+const GRAPH_VALUES = [-10, 0, 20, 30, 40, 60, 80, 100, 120];
 const STORAGE_KEY = 'hearingassist_audiogram';
-const GRAPH_HEIGHT = 220;
+const GRAPH_HEIGHT = 240;
 
 type EarProfile = Record<number, string>;
 type Ear = 'left' | 'right';
@@ -44,12 +46,14 @@ const createEmptyProfile = (): EarProfile => ({
 });
 
 const getXPosition = (frequency: number) =>
-  (Math.log2(frequency / 250) / 5);
+  Math.log2(frequency / 250) / 5;
 
 const getYPosition = (value: number) =>
   ((value + 10) / 130) * GRAPH_HEIGHT;
 
 export default function AudiogramScreen() {
+  const router = useRouter();
+
   const [leftEar, setLeftEar] = useState<EarProfile>(createEmptyProfile());
   const [rightEar, setRightEar] = useState<EarProfile>(createEmptyProfile());
   const [selectedEar, setSelectedEar] = useState<Ear>('left');
@@ -100,10 +104,12 @@ export default function AudiogramScreen() {
     loadProfile();
   }, []);
 
-  const updateThreshold = (ear: Ear, frequency: number, value: string) => {
-    if (value !== '' && !/^-?\d{0,3}$/.test(value)) {
-      return;
-    }
+  const updateThreshold = (
+    ear: Ear,
+    frequency: number,
+    value: string,
+  ) => {
+    if (value !== '' && !/^-?\d{0,3}$/.test(value)) return;
 
     if (ear === 'left') {
       setLeftEar(prev => ({ ...prev, [frequency]: value }));
@@ -122,7 +128,7 @@ export default function AudiogramScreen() {
       leftValues.some(v => v.trim() === '') ||
       rightValues.some(v => v.trim() === '')
     ) {
-      setMessage('Please enter all 16 hearing thresholds.');
+      setMessage('Please enter all 18 hearing thresholds.');
       return;
     }
 
@@ -178,55 +184,67 @@ export default function AudiogramScreen() {
   };
 
   const activeProfile = selectedEar === 'left' ? leftEar : rightEar;
+  const activeColor = selectedEar === 'left' ? COLORS.left : COLORS.right;
 
+  const filledCount = FREQUENCIES.filter(
+    frequency => activeProfile[frequency].trim() !== '',
+  ).length;
 
-const renderConnections = (ear: Ear, profile: EarProfile) => {
-  const color = ear === 'left' ? COLORS.left : COLORS.right;
+  const totalCount =
+    FREQUENCIES.filter(f => leftEar[f].trim() !== '').length +
+    FREQUENCIES.filter(f => rightEar[f].trim() !== '').length;
 
-  const points = FREQUENCIES
-    .map(frequency => ({
-      frequency,
-      value: Number(profile[frequency]),
-      rawValue: profile[frequency],
-    }))
-    .filter(
-      point =>
-        point.rawValue.trim() !== '' &&
-        Number.isFinite(point.value) &&
-        point.value >= -10 &&
-        point.value <= 120,
-    )
-    .map(point => ({
-      x: getXPosition(point.frequency) * graphWidth,
-      y: getYPosition(point.value),
-      frequency: point.frequency,
-    }));
+  const renderConnections = (ear: Ear, profile: EarProfile) => {
+    const color = ear === 'left' ? COLORS.left : COLORS.right;
 
-  return points.slice(0, -1).map((point, index) => {
-    const next = points[index + 1];
+    const points = FREQUENCIES
+      .map(frequency => ({
+        frequency,
+        value: Number(profile[frequency]),
+        rawValue: profile[frequency],
+      }))
+      .filter(
+        point =>
+          point.rawValue.trim() !== '' &&
+          Number.isFinite(point.value) &&
+          point.value >= -10 &&
+          point.value <= 120,
+      )
+      .map(point => ({
+        x: getXPosition(point.frequency) * graphWidth,
+        y: getYPosition(point.value),
+        frequency: point.frequency,
+      }));
 
-    const dx = next.x - point.x;
-    const dy = next.y - point.y;
-    const length = Math.sqrt(dx * dx + dy * dy);
-    const angle = Math.atan2(dy, dx);
+    return points.slice(0, -1).map((point, index) => {
+      const next = points[index + 1];
 
-    return (
-      <View
-        key={`${ear}-line-${point.frequency}`}
-        style={{
-          position: 'absolute',
-          left: (point.x + next.x) / 2 - length / 2,
-          top: (point.y + next.y) / 2 - 1,
-          width: length,
-          height: 2,
-          backgroundColor: color,
-          transform: [{ rotate: `${angle}rad` }],
-        }}
-      />
-    );
-  });
-};
+      const currentIndex = FREQUENCIES.indexOf(point.frequency);
+      const nextIndex = FREQUENCIES.indexOf(next.frequency);
 
+      if (nextIndex !== currentIndex + 1) return null;
+
+      const dx = next.x - point.x;
+      const dy = next.y - point.y;
+      const length = Math.sqrt(dx * dx + dy * dy);
+      const angle = Math.atan2(dy, dx);
+
+      return (
+        <View
+          key={`${ear}-line-${point.frequency}`}
+          style={{
+            position: 'absolute',
+            left: (point.x + next.x) / 2 - length / 2,
+            top: (point.y + next.y) / 2 - 1,
+            width: length,
+            height: 2,
+            backgroundColor: color,
+            transform: [{ rotate: `${angle}rad` }],
+          }}
+        />
+      );
+    });
+  };
 
   const renderMarker = (
     ear: Ear,
@@ -253,13 +271,13 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
         style={[
           styles.marker,
           {
-            left: x - 8,
+            left: x - 9,
             top: y - 9,
             borderColor: color,
           },
         ]}
       >
-        <Text style={{ color, fontSize: 13, fontWeight: '900' }}>
+        <Text style={{ color, fontSize: 12, fontWeight: '900' }}>
           {ear === 'left' ? 'X' : 'O'}
         </Text>
       </View>
@@ -268,19 +286,35 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
 
   const renderGraph = () => (
     <View style={styles.card}>
-      <Text style={styles.sectionTitle}>Audiogram Graph</Text>
-      <Text style={styles.graphSubtitle}>
-        Thresholds for both ears · dB HL
-      </Text>
+      <View style={styles.sectionHeadingRow}>
+        <View>
+          <Text style={styles.sectionTitle}>Audiogram Overview</Text>
+          <Text style={styles.sectionSubtitle}>
+            Hearing thresholds for both ears
+          </Text>
+        </View>
+
+        <View style={styles.graphIcon}>
+          <MaterialCommunityIcons
+            name="chart-line"
+            size={22}
+            color={COLORS.primary}
+          />
+        </View>
+      </View>
 
       <View style={styles.legend}>
         <View style={styles.legendItem}>
-          <Text style={{ color: COLORS.left, fontWeight: '900' }}>X</Text>
+          <View style={[styles.legendSymbol, { borderColor: COLORS.left }]}>
+            <Text style={{ color: COLORS.left, fontWeight: '900' }}>X</Text>
+          </View>
           <Text style={styles.legendText}>Left ear</Text>
         </View>
 
         <View style={styles.legendItem}>
-          <Text style={{ color: COLORS.right, fontWeight: '900' }}>O</Text>
+          <View style={[styles.legendSymbol, { borderColor: COLORS.right }]}>
+            <Text style={{ color: COLORS.right, fontWeight: '900' }}>O</Text>
+          </View>
           <Text style={styles.legendText}>Right ear</Text>
         </View>
       </View>
@@ -292,7 +326,7 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
               key={value}
               style={[
                 styles.axisLabel,
-                { top: getYPosition(value) - 7 },
+                { top: getYPosition(value) - 6 },
               ]}
             >
               {value}
@@ -303,7 +337,9 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
         <View style={styles.graphArea}>
           <View
             style={styles.plot}
-            onLayout={event => setGraphWidth(event.nativeEvent.layout.width)}
+            onLayout={event =>
+              setGraphWidth(event.nativeEvent.layout.width)
+            }
           >
             {GRAPH_VALUES.map(value => (
               <View
@@ -326,24 +362,34 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
             ))}
 
             {graphWidth > 0 && (
-  <>
-    {renderConnections('left', leftEar)}
-    {renderConnections('right', rightEar)}
+              <>
+                {renderConnections('left', leftEar)}
+                {renderConnections('right', rightEar)}
 
-    {FREQUENCIES.map(frequency =>
-      renderMarker('left', frequency, leftEar),
-    )}
+                {FREQUENCIES.map(f =>
+                  renderMarker('left', f, leftEar),
+                )}
 
-    {FREQUENCIES.map(frequency =>
-      renderMarker('right', frequency, rightEar),
-    )}
-  </>
-)}
+                {FREQUENCIES.map(f =>
+                  renderMarker('right', f, rightEar),
+                )}
+              </>
+            )}
           </View>
 
           <View style={styles.xAxis}>
             {FREQUENCIES.map(frequency => (
-              <Text key={frequency} style={styles.xAxisLabel}>
+              <Text
+                key={frequency}
+                style={[
+                  styles.xAxisLabel,
+                  {
+                    position: 'absolute',
+                    left: `${getXPosition(frequency) * 100}%`,
+                    transform: [{ translateX: -12 }],
+                  },
+                ]}
+              >
                 {frequency >= 1000
                   ? `${frequency / 1000}k`
                   : frequency}
@@ -354,7 +400,7 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
       </View>
 
       <Text style={styles.axisDescription}>
-        Frequency (Hz) · Lower thresholds appear higher on the graph.
+        Frequency (Hz) · Threshold (dB HL)
       </Text>
     </View>
   );
@@ -366,27 +412,63 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
       >
-        <Text style={styles.heading}>Audiogram Profile</Text>
+        {/* Header */}
+        <View style={styles.header}>
+          <View style={styles.headerText}>
+            <Text style={styles.eyebrow}>HEARING ANALYSIS</Text>
+            <Text style={styles.heading}>Audiogram</Text>
+            <Text style={styles.subtitle}>
+              Your hearing profile, visualized.
+            </Text>
+          </View>
 
-        <Text style={styles.subtitle}>
-          Record hearing thresholds measured by an audiologist.
-        </Text>
-
-        <View style={styles.infoCard}>
-          <Text style={styles.infoTitle}>What is an audiogram?</Text>
-          <Text style={styles.infoText}>
-            An audiogram records the quietest sounds a person can hear
-            at different frequencies. It helps describe hearing
-            sensitivity in each ear.
-          </Text>
+          <View style={styles.headerIcon}>
+            <MaterialCommunityIcons
+              name="chart-bell-curve"
+              size={29}
+              color={COLORS.primary}
+            />
+          </View>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Hearing Thresholds</Text>
-          <Text style={styles.graphSubtitle}>
-            Select an ear and enter its measured values.
-          </Text>
+        {/* Information */}
+        <View style={styles.infoCard}>
+          <View style={styles.infoIcon}>
+            <MaterialCommunityIcons
+              name="information-outline"
+              size={22}
+              color={COLORS.primary}
+            />
+          </View>
 
+          <View style={styles.infoContent}>
+            <Text style={styles.infoTitle}>About your audiogram</Text>
+            <Text style={styles.infoText}>
+              An audiogram records the quietest sounds you can hear
+              at different frequencies. Enter the measurements
+              provided by your audiologist.
+            </Text>
+          </View>
+        </View>
+
+        {/* Input card */}
+        <View style={styles.card}>
+          <View style={styles.sectionHeadingRow}>
+            <View>
+              <Text style={styles.sectionTitle}>Hearing Thresholds</Text>
+              <Text style={styles.sectionSubtitle}>
+                Enter measurements for each ear
+              </Text>
+            </View>
+
+            <View style={styles.progressBadge}>
+              <Text style={styles.progressText}>
+                {totalCount}/18
+              </Text>
+            </View>
+          </View>
+
+          {/* Ear selector */}
           <View style={styles.earTabs}>
             <Pressable
               onPress={() => setSelectedEar('left')}
@@ -395,14 +477,30 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
                 selectedEar === 'left' && styles.leftTabActive,
               ]}
             >
-              <Text
-                style={[
-                  styles.earTabText,
-                  selectedEar === 'left' && { color: COLORS.left },
-                ]}
-              >
-                Left Ear  X
-              </Text>
+              <View style={styles.earTabInner}>
+                <View
+                  style={[
+                    styles.earIndicator,
+                    { backgroundColor: COLORS.left },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.earTabText,
+                    selectedEar === 'left' && { color: COLORS.left },
+                  ]}
+                >
+                  Left Ear
+                </Text>
+                <Text
+                  style={[
+                    styles.earCount,
+                    selectedEar === 'left' && { color: COLORS.left },
+                  ]}
+                >
+                  {FREQUENCIES.filter(f => leftEar[f].trim() !== '').length}/9
+                </Text>
+              </View>
             </Pressable>
 
             <Pressable
@@ -412,88 +510,174 @@ const renderConnections = (ear: Ear, profile: EarProfile) => {
                 selectedEar === 'right' && styles.rightTabActive,
               ]}
             >
-              <Text
-                style={[
-                  styles.earTabText,
-                  selectedEar === 'right' && { color: COLORS.right },
-                ]}
-              >
-                Right Ear  O
-              </Text>
+              <View style={styles.earTabInner}>
+                <View
+                  style={[
+                    styles.earIndicator,
+                    { backgroundColor: COLORS.right },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.earTabText,
+                    selectedEar === 'right' && { color: COLORS.right },
+                  ]}
+                >
+                  Right Ear
+                </Text>
+                <Text
+                  style={[
+                    styles.earCount,
+                    selectedEar === 'right' && { color: COLORS.right },
+                  ]}
+                >
+                  {FREQUENCIES.filter(f => rightEar[f].trim() !== '').length}/9
+                </Text>
+              </View>
             </Pressable>
           </View>
 
-          <View style={styles.tableHeader}>
-            <Text style={styles.tableHeading}>Frequency</Text>
-            <Text style={styles.tableHeading}>Threshold (dB HL)</Text>
+          <View style={styles.inputIntro}>
+            <Text style={styles.inputIntroTitle}>
+              {selectedEar === 'left' ? 'Left ear measurements' : 'Right ear measurements'}
+            </Text>
+            <Text style={styles.inputIntroText}>
+              {filledCount} of 9 frequencies completed
+            </Text>
           </View>
 
-          {FREQUENCIES.map(frequency => (
-            <View key={frequency} style={styles.frequencyRow}>
-              <Text style={styles.frequencyText}>
-                {frequency >= 1000
-                  ? `${frequency / 1000} kHz`
-                  : `${frequency} Hz`}
-              </Text>
+          {FREQUENCIES.map(frequency => {
+            const value = activeProfile[frequency];
+            const isFilled = value.trim() !== '';
 
-              <View style={styles.inputContainer}>
-                <TextInput
-                  style={styles.input}
-                  value={activeProfile[frequency]}
-                  onChangeText={value =>
-                    updateThreshold(selectedEar, frequency, value)
-                  }
-                  keyboardType="numbers-and-punctuation"
-                  placeholder="--"
-                  placeholderTextColor="#64748B"
-                  maxLength={4}
-                  selectTextOnFocus
-                />
-                <Text style={styles.unit}>dB HL</Text>
+            return (
+              <View key={frequency} style={styles.frequencyRow}>
+                <View style={styles.frequencyInfo}>
+                  <View
+                    style={[
+                      styles.frequencyDot,
+                      { backgroundColor: activeColor },
+                    ]}
+                  />
+                  <View>
+                    <Text style={styles.frequencyText}>
+                      {frequency >= 1000
+                        ? `${frequency / 1000} kHz`
+                        : `${frequency} Hz`}
+                    </Text>
+                    <Text style={styles.frequencyHint}>
+                      {frequency} Hz
+                    </Text>
+                  </View>
+                </View>
+
+                <View
+                  style={[
+                    styles.inputContainer,
+                    isFilled && {
+                      borderColor: activeColor,
+                    },
+                  ]}
+                >
+                  <TextInput
+                    style={styles.input}
+                    value={value}
+                    onChangeText={next =>
+                      updateThreshold(selectedEar, frequency, next)
+                    }
+                    keyboardType="numbers-and-punctuation"
+                    placeholder="--"
+                    placeholderTextColor="#64748B"
+                    maxLength={4}
+                    selectTextOnFocus
+                  />
+                  <Text style={styles.unit}>dB HL</Text>
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
 
           <Text style={styles.inputHint}>
-            Valid range: -10 to 120 dB HL
+            Enter whole numbers between -10 and 120 dB HL.
           </Text>
         </View>
 
+        {/* Graph */}
         {renderGraph()}
 
+        {/* Safety note */}
         <View style={styles.noteCard}>
-          <Text style={styles.noteTitle}>Important</Text>
+          <View style={styles.noteHeading}>
+            <MaterialCommunityIcons
+              name="alert-circle-outline"
+              size={20}
+              color="#F5B942"
+            />
+            <Text style={styles.noteTitle}>Important information</Text>
+          </View>
+
           <Text style={styles.noteText}>
-            Enter values only from an audiologist-provided audiogram.
-            This profile is for recording and visualization. It does
+            Use measurements from an audiologist-provided audiogram.
+            This screen records and visualizes thresholds; it does
             not independently determine safe or clinically appropriate
             amplification.
           </Text>
         </View>
 
+        {/* Actions */}
         <Pressable
-          style={[styles.saveButton, !loaded && { opacity: 0.5 }]}
+          style={[
+            styles.saveButton,
+            !loaded && styles.disabledButton,
+          ]}
           onPress={saveProfile}
           disabled={!loaded}
         >
-          <Text style={styles.saveButtonText}>Save Audiogram Profile</Text>
+          <MaterialCommunityIcons
+            name="content-save-outline"
+            size={20}
+            color="#071923"
+          />
+          <Text style={styles.saveButtonText}>
+            Save Audiogram
+          </Text>
         </Pressable>
 
-        <Link href="/hearing-profile" asChild>
-  <Pressable style={styles.saveButton}>
-    <Text style={styles.saveButtonText}>
-      Continue to Hearing Profile
-    </Text>
-  </Pressable>
-</Link>
+        <Pressable
+          style={styles.continueButton}
+          onPress={() => router.push('/hearing-profile')}
+        >
+          <Text style={styles.continueButtonText}>
+            Continue to Hearing Profile
+          </Text>
+          <MaterialCommunityIcons
+            name="arrow-right"
+            size={19}
+            color={COLORS.primary}
+          />
+        </Pressable>
 
-
-        <Pressable style={styles.clearButton} onPress={clearProfile}>
-          <Text style={styles.clearButtonText}>Clear Audiogram Profile</Text>
+        <Pressable
+          style={styles.clearButton}
+          onPress={clearProfile}
+        >
+          <MaterialCommunityIcons
+            name="trash-can-outline"
+            size={18}
+            color={COLORS.right}
+          />
+          <Text style={styles.clearButtonText}>
+            Clear Audiogram
+          </Text>
         </Pressable>
 
         {message !== '' && (
           <View style={styles.messageCard}>
+            <MaterialCommunityIcons
+              name="information-outline"
+              size={18}
+              color={COLORS.primary}
+            />
             <Text style={styles.messageText}>{message}</Text>
           </View>
         )}
@@ -512,69 +696,126 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.background,
   },
   content: {
-    padding: 20,
+    paddingHorizontal: 20,
+    paddingTop: 15,
     paddingBottom: 40,
   },
-  heading: {
-    fontSize: 26,
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 21,
+  },
+  headerText: {
+    flex: 1,
+  },
+  eyebrow: {
+    color: COLORS.primary,
+    fontSize: 9,
     fontWeight: '800',
+    letterSpacing: 1.5,
+  },
+  heading: {
     color: COLORS.text,
+    fontSize: 28,
+    fontWeight: '800',
+    marginTop: 6,
   },
   subtitle: {
-    fontSize: 13,
     color: COLORS.secondary,
-    marginTop: 9,
-    lineHeight: 20,
+    fontSize: 12,
+    marginTop: 7,
+  },
+  headerIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    backgroundColor: '#193B45',
+    borderWidth: 1,
+    borderColor: '#28665F',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 12,
   },
   infoCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
     backgroundColor: '#172D39',
-    padding: 17,
-    borderRadius: 17,
-    marginTop: 22,
+    borderRadius: 18,
+    padding: 16,
     marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#23424B',
+  },
+  infoIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#203F49',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 12,
+  },
+  infoContent: {
+    flex: 1,
   },
   infoTitle: {
     color: COLORS.primary,
+    fontSize: 14,
     fontWeight: '800',
-    fontSize: 15,
   },
   infoText: {
-    color: COLORS.secondary,
-    fontSize: 12,
-    lineHeight: 20,
-    marginTop: 9,
+    color: '#C0D0D8',
+    fontSize: 11,
+    lineHeight: 18,
+    marginTop: 6,
   },
   card: {
     backgroundColor: COLORS.card,
-    borderRadius: 19,
+    borderRadius: 21,
     padding: 17,
     marginBottom: 18,
     borderWidth: 1,
     borderColor: COLORS.border,
   },
+  sectionHeadingRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
   sectionTitle: {
-    fontSize: 17,
     color: COLORS.text,
+    fontSize: 16,
     fontWeight: '800',
   },
-  graphSubtitle: {
-    fontSize: 12,
+  sectionSubtitle: {
     color: COLORS.secondary,
-    marginTop: 6,
-    marginBottom: 16,
+    fontSize: 11,
+    marginTop: 5,
+  },
+  progressBadge: {
+    backgroundColor: '#193C43',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  progressText: {
+    color: COLORS.primary,
+    fontSize: 11,
+    fontWeight: '800',
   },
   earTabs: {
     flexDirection: 'row',
     backgroundColor: COLORS.background,
     padding: 4,
-    borderRadius: 12,
-    marginBottom: 20,
+    borderRadius: 13,
+    marginTop: 20,
   },
   earTab: {
     flex: 1,
     paddingVertical: 12,
     alignItems: 'center',
-    borderRadius: 9,
+    borderRadius: 10,
   },
   leftTabActive: {
     backgroundColor: '#18334A',
@@ -582,41 +823,75 @@ const styles = StyleSheet.create({
   rightTabActive: {
     backgroundColor: '#402A36',
   },
+  earTabInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  earIndicator: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+  },
   earTabText: {
     color: COLORS.secondary,
+    fontSize: 12,
     fontWeight: '700',
-    fontSize: 13,
   },
-  tableHeader: {
+  earCount: {
+    color: COLORS.secondary,
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  inputIntro: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingBottom: 11,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.border,
+    alignItems: 'center',
+    marginTop: 21,
+    marginBottom: 8,
   },
-  tableHeading: {
-    color: COLORS.secondary,
-    fontSize: 11,
+  inputIntroTitle: {
+    color: COLORS.text,
+    fontSize: 12,
     fontWeight: '700',
+  },
+  inputIntroText: {
+    color: COLORS.secondary,
+    fontSize: 10,
   },
   frequencyRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: 10,
+    paddingVertical: 9,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
+  frequencyInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+  },
+  frequencyDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
   frequencyText: {
     color: COLORS.text,
-    fontSize: 14,
-    fontWeight: '600',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  frequencyHint: {
+    color: COLORS.secondary,
+    fontSize: 9,
+    marginTop: 3,
   },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.background,
-    borderRadius: 10,
+    borderRadius: 11,
     borderWidth: 1,
     borderColor: COLORS.border,
     paddingHorizontal: 9,
@@ -639,15 +914,33 @@ const styles = StyleSheet.create({
     fontSize: 10,
     marginTop: 13,
   },
+  graphIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#193B45',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   legend: {
     flexDirection: 'row',
-    gap: 22,
-    marginBottom: 15,
+    gap: 20,
+    marginTop: 20,
+    marginBottom: 17,
   },
   legendItem: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
+  },
+  legendSymbol: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
   },
   legendText: {
     color: COLORS.secondary,
@@ -657,13 +950,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
   },
   yAxis: {
-    width: 32,
+    width: 34,
     height: GRAPH_HEIGHT,
     position: 'relative',
   },
   axisLabel: {
     position: 'absolute',
-    right: 5,
+    right: 6,
     color: COLORS.secondary,
     fontSize: 9,
   },
@@ -698,13 +991,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: COLORS.card,
-    borderWidth: 1,
+    borderWidth: 1.5,
     borderRadius: 10,
   },
   xAxis: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 9,
+    height: 25,
+    position: 'relative',
+    marginTop: 9,
   },
   xAxisLabel: {
     color: COLORS.secondary,
@@ -713,60 +1006,97 @@ const styles = StyleSheet.create({
   axisDescription: {
     color: COLORS.secondary,
     fontSize: 10,
-    marginTop: 15,
+    marginTop: 13,
     textAlign: 'center',
   },
   noteCard: {
     backgroundColor: '#302A20',
-    borderRadius: 15,
+    borderRadius: 17,
     padding: 16,
     marginBottom: 20,
+    borderWidth: 1,
+    borderColor: '#51432B',
+  },
+  noteHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   noteTitle: {
     color: '#F5B942',
+    fontSize: 13,
     fontWeight: '800',
-    fontSize: 14,
   },
   noteText: {
     color: '#D6C6A6',
-    fontSize: 12,
-    lineHeight: 19,
-    marginTop: 7,
+    fontSize: 11,
+    lineHeight: 18,
+    marginTop: 9,
   },
   saveButton: {
     backgroundColor: COLORS.primary,
     paddingVertical: 16,
-    borderRadius: 14,
+    borderRadius: 15,
     alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 9,
+  },
+  disabledButton: {
+    opacity: 0.5,
   },
   saveButtonText: {
     color: '#071923',
     fontWeight: '800',
-    fontSize: 15,
+    fontSize: 14,
+  },
+  continueButton: {
+    marginTop: 12,
+    paddingVertical: 15,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 9,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  continueButtonText: {
+    color: COLORS.primary,
+    fontWeight: '700',
+    fontSize: 13,
   },
   clearButton: {
     marginTop: 12,
-    paddingVertical: 15,
+    paddingVertical: 14,
     borderRadius: 14,
     alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    gap: 8,
     borderWidth: 1,
-    borderColor: '#EF777D',
+    borderColor: '#75434A',
   },
   clearButtonText: {
-    color: '#EF777D',
+    color: COLORS.right,
     fontWeight: '700',
-    fontSize: 14,
+    fontSize: 13,
   },
   messageCard: {
-    marginTop: 13,
-    padding: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    marginTop: 14,
+    padding: 13,
     borderRadius: 12,
     backgroundColor: '#20354C',
   },
   messageText: {
+    flex: 1,
     color: COLORS.text,
-    fontSize: 12,
-    lineHeight: 19,
+    fontSize: 11,
+    lineHeight: 17,
   },
   footer: {
     color: '#64748B',
