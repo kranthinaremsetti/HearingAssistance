@@ -57,7 +57,7 @@ static_assert(
 
 static float audioBuffer[BUFFER_SIZE]{};
 static float processedAudioBuffer[BUFFER_SIZE];
-
+static std::atomic<uint64_t> outputCallbackCount{0};
 static std::atomic<uint32_t> processedReadIndex{0};
 static std::atomic<uint32_t> processedWriteIndex{0};
 static std::atomic<uint32_t> rawWorkerReadIndex{0};
@@ -1069,6 +1069,13 @@ Java_com_kranthinaremsetti_HearingAssist_HearingAudioModule_nativeStop(
         minBufferOccupancy.load(),
         maxBufferOccupancy.load()
     );
+    LOG_INFO(
+    "AUDIO DIAGNOSTICS | RawWrite=%u | RawRead=%u | ProcessedWrite=%u | ProcessedRead=%u",
+    writeIndex.load(),
+    rawWorkerReadIndex.load(),
+    processedWriteIndex.load(),
+    processedReadIndex.load()
+);
 
     closeStreams();
 

@@ -30,23 +30,31 @@ class HearingAudioModule(
     context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
 private fun getSupportedOutputDevice(): AudioDeviceInfo? {
-    val devices = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+    val devices = audioManager.getDevices(
+        AudioManager.GET_DEVICES_OUTPUTS
+    )
 
-    return devices.firstOrNull { device ->
-        when (device.type) {
-            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            AudioDeviceInfo.TYPE_WIRED_HEADSET,
-            AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE -> true
+    val preferredTypes = listOf(
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+        AudioDeviceInfo.TYPE_BLE_HEADSET,
+        AudioDeviceInfo.TYPE_USB_HEADSET,
+        AudioDeviceInfo.TYPE_USB_DEVICE,
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+        AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    )
 
-            else -> {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-            }
+    for (type in preferredTypes) {
+        val device = devices.firstOrNull {
+            it.type == type
+        }
+
+        if (device != null) {
+            return device
         }
     }
+
+    return null
 }
 
     @ReactMethod
